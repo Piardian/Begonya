@@ -133,4 +133,57 @@ describe('Twelve Data Client', () => {
 
     await expect(fetchCandles('EURUSD', '15m', 10)).rejects.toBeInstanceOf(ProviderRateLimitError);
   });
+
+  test('routes crypto symbols to Binance Spot without consuming Twelve Data quota', async () => {
+    delete process.env.TWELVE_DATA_API_KEY;
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => [
+        [1717300000000, '68000', '68500', '67800', '68200', '10', 1717300899999],
+        [1717300900000, '68200', '68400', '68100', '68350', '8', 1717301799999],
+      ],
+    });
+    global.fetch = mockFetch;
+
+    const candles = await fetchCandles('BTCUSD', '15m', 25);
+    expect(candles).toHaveLength(2);
+    expect(candles[0]).toEqual({
+      timestamp: 1717300000000,
+      open: 68000,
+      high: 68500,
+      low: 67800,
+      close: 68200,
+    });
+    expect(candles[1].close).toBe(68350);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=15m&limit=25',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+  });
+
+  test('falls back to Twelve Data when Binance Spot request fails for crypto', async () => {
+    const mockFetch = jest.fn()
+      .mockRejectedValueOnce(new Error('Binance unreachable'))
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({
+          status: 'ok',
+          values: [
+            { datetime: '2026-05-01 12:00:00', open: '68000', high: '68100', low: '67900', close: '68050' },
+          ],
+        }),
+      });
+    global.fetch = mockFetch;
+
+    const candles = await fetchCandles('BTCUSD', '15m', 10);
+    expect(candles).toHaveLength(1);
+    expect(candles[0].close).toBe(68050);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(String(mockFetch.mock.calls[0][0])).toContain('api.binance.com');
+    expect(String(mockFetch.mock.calls[1][0])).toContain('api.twelvedata.com');
+  });
 });

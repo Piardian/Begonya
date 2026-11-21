@@ -225,7 +225,7 @@ function buildAnnotations(
 }
 
 function buildStoryLabel(candidate: NotificationCandidate, timeframe: Timeframe): string {
-  const grade = candidate.gradeResult.grade;
+  const grade = candidate.gradeResult?.grade ?? 'A';
   if (timeframe === '1h') {
     return `1H HTF • ${humanizeBias(candidate.bias1H)} • ${humanizePd(candidate.pd1H)} • ${grade}`;
   }

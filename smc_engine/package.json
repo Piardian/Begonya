@@ -11,7 +11,12 @@
     "demo:preview": "ts-node server/demoPreview.ts",
     "nas100:visualization": "ts-node server/nas100Visualization.ts",
     "report:macro-outcomes": "ts-node scripts/macroOutcomeReport.ts",
-    "audit:trade": "ts-node scripts/auditTrade.ts"
+    "report:outcome-readiness": "ts-node scripts/refreshOutcomeReadiness.ts",
+    "quarantine:refresh": "ts-node scripts/buildSymbolQuarantine.ts",
+    "audit:trade": "ts-node scripts/auditTrade.ts",
+    "scorecard": "python scripts/get_scorecard.py",
+    "scorecard:telegram": "python scripts/get_scorecard.py --telegram",
+    "scorecard:all": "python scripts/get_scorecard.py --all"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import type { Candle, OrderBlock, FVG } from '../src/types';
 import type { Symbol } from './universe';
@@ -144,10 +145,13 @@ export class ShadowCohortTracker {
   private readonly reportFile: string;
   private readonly maxHoldBars = 32;
   private readonly entryWindowBars = 16;
+  private readonly persistToDisk: boolean;
 
   constructor(baseDir?: string) {
-    const dataDir = baseDir ?? path.resolve(process.env.DATA_DIR ?? 'data');
-    const researchDir = baseDir ? dataDir : path.resolve('evidence', 'research');
+    const isReplay = !baseDir && process.env.IS_REPLAY === 'true';
+    this.persistToDisk = !isReplay;
+    const dataDir = baseDir ?? (isReplay ? path.join(os.tmpdir(), 'smc_shadow_replay') : path.resolve(process.env.DATA_DIR ?? 'data'));
+    const researchDir = (baseDir || process.env.DATA_DIR || isReplay) ? dataDir : path.resolve('evidence', 'research');
     this.stateFile = path.join(dataDir, 'shadow_cohort_ledger.json');
     this.completedEvidenceFile = path.join(researchDir, 'shadow_completed_outcomes.jsonl');
     this.reportFile = path.join(dataDir, 'shadow_analytics_report.json');
@@ -413,6 +417,7 @@ export class ShadowCohortTracker {
   private archiveCompleted(record: ShadowTrackedRecord): void {
     try {
       this.completedRecords.push(record);
+      if (!this.persistToDisk) return;
       fs.mkdirSync(path.dirname(this.completedEvidenceFile), { recursive: true });
       fs.appendFileSync(this.completedEvidenceFile, JSON.stringify(record) + '\n', 'utf8');
     } catch {
@@ -548,11 +553,12 @@ export class ShadowCohortTracker {
       oneMinuteConfirmationSimulation,
     };
 
-    try {
-      fs.mkdirSync(path.dirname(this.reportFile), { recursive: true });
-      fs.writeFileSync(this.reportFile, JSON.stringify(report, null, 2), 'utf8');
-    } catch {
-      // Best-effort write
+    if (this.persistToDisk) {
+      try {
+        this.writeFileAtomic(this.reportFile, JSON.stringify(report, null, 2));
+      } catch {
+        // Best-effort write
+      }
     }
 
     return report;
@@ -567,6 +573,8 @@ export class ShadowCohortTracker {
   }
 
   private load(): void {
+    if (!this.persistToDisk) return;
+
     if (fs.existsSync(this.stateFile)) {
       try {
         const raw = fs.readFileSync(this.stateFile, 'utf8');
@@ -587,11 +595,17 @@ export class ShadowCohortTracker {
 
     if (fs.existsSync(this.completedEvidenceFile)) {
       try {
+        const seenCompletedIds = new Set<string>(this.completedRecords.map(c => c.recordId));
         const lines = fs.readFileSync(this.completedEvidenceFile, 'utf8').split('\n').filter(Boolean);
         for (const line of lines) {
-          const item = JSON.parse(line) as ShadowTrackedRecord;
-          if (item && item.recordId && !this.completedRecords.some(c => c.recordId === item.recordId)) {
-            this.completedRecords.push(item);
+          try {
+            const item = JSON.parse(line) as ShadowTrackedRecord;
+            if (item && item.recordId && !seenCompletedIds.has(item.recordId)) {
+              seenCompletedIds.add(item.recordId);
+              this.completedRecords.push(item);
+            }
+          } catch {
+            // Skip malformed JSONL line
           }
         }
       } catch {
@@ -601,13 +615,45 @@ export class ShadowCohortTracker {
   }
 
   private persist(): void {
+    if (!this.persistToDisk) return;
     try {
-      fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
-      const temp = `${this.stateFile}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(temp, JSON.stringify([...this.records.values()], null, 2), 'utf8');
-      fs.renameSync(temp, this.stateFile);
+      this.writeFileAtomic(this.stateFile, JSON.stringify([...this.records.values()], null, 2));
     } catch {
       // Best-effort persistence
+    }
+  }
+
+  private writeFileAtomic(targetPath: string, content: string): void {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    const temp = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    try {
+      fs.writeFileSync(temp, content, 'utf8');
+      const maxAttempts = 4;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          fs.renameSync(temp, targetPath);
+          return;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < maxAttempts) {
+            const deadline = Date.now() + attempt * 10;
+            while (Date.now() < deadline) {
+              // Brief backoff for Windows file handle contention
+            }
+            continue;
+          }
+          fs.copyFileSync(temp, targetPath);
+          return;
+        }
+      }
+    } finally {
+      try {
+        if (fs.existsSync(temp)) {
+          fs.unlinkSync(temp);
+        }
+      } catch {
+        // Best-effort temp cleanup
+      }
     }
   }
 }

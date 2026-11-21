@@ -1,8 +1,11 @@
 import { CandleStore, Symbol } from './candleStore';
 import { defaultChannelAdapter } from './channelAdapter';
-import { captureLightweightChartWithMetadata, captureMultiTimeframeCharts } from './tvChartCapture';
+import { CapturedChart, captureLightweightChartWithMetadata, captureMultiTimeframeCharts, launchChartBrowser, closeBrowserSafely } from './tvChartCapture';
+import { isCryptoSymbol } from './killzone';
+import type { Browser } from 'puppeteer';
 import { buildOverlayInput } from './overlayMetadata';
 import { ChartMetadata, renderOverlay } from './overlayRenderer';
+import { renderCandidateChart } from './chartRenderer';
 import { buildRuntimeNotificationMessage } from './notificationBuilder';
 import { runRuntimeExecutionPipeline } from './runtimeExecutionPipeline';
 import { evaluateSignalValidationGate } from '../src/signalValidationGate';
@@ -79,16 +82,31 @@ export function createSignalDeliveryProcessor(
     }
 
     try {
-      const screenshotsOk = await deliverSignalScreenshots(refreshedCandidate, candleStore);
+      let screenshotsOk = await deliverSignalScreenshots(refreshedCandidate, candleStore);
+      if (!screenshotsOk) {
+        console.warn('[SignalDelivery] First screenshot attempt failed for ' + refreshedCandidate.symbol + ', retrying in 1.5s...');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        screenshotsOk = await deliverSignalScreenshots(refreshedCandidate, candleStore);
+      }
       return {
         outcome: screenshotsOk ? 'SENT' : 'SCREENSHOT_FAILED',
         failureReason: screenshotsOk ? null : 'one or more screenshots failed',
       };
     } catch (error) {
-      return {
-        outcome: 'SCREENSHOT_FAILED',
-        failureReason: error instanceof Error ? error.message : String(error),
-      };
+      console.warn('[SignalDelivery] Screenshot capture threw error for ' + refreshedCandidate.symbol + ': ' + error + ', retrying in 1.5s...');
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        const retryOk = await deliverSignalScreenshots(refreshedCandidate, candleStore);
+        return {
+          outcome: retryOk ? 'SENT' : 'SCREENSHOT_FAILED',
+          failureReason: retryOk ? null : 'retry screenshot failed',
+        };
+      } catch (retryError) {
+        return {
+          outcome: 'SCREENSHOT_FAILED',
+          failureReason: retryError instanceof Error ? retryError.message : String(retryError),
+        };
+      }
     }
   };
 }
@@ -155,101 +173,157 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, errorMessa
   }
 }
 
-async function deliverSignalScreenshots(candidate: QueuedSignalDelivery['candidate'], candleStore: CandleStore): Promise<boolean> {
+export async function deliverSignalScreenshots(candidate: QueuedSignalDelivery['candidate'], candleStore: CandleStore): Promise<boolean> {
   const signalId = candidate.signalId ?? candidate.uniqueKey;
   const candles15m = candleStore.getCandles(candidate.symbol, '15m');
-  const capturedChart = await captureLightweightChartWithMetadata(candles15m, candidate, '15m');
-  recordRuntimeTrace({
-    signalId,
-    file: 'server/signalDeliveryProcessor.ts',
-    functionName: 'deliverSignalScreenshots',
-    timestamp: new Date().toISOString(),
-    input: { stage: 'Screenshot Capture', timeframe: '15m' },
-    output: { hasScreenshot: Boolean(capturedChart.screenshotPng?.length) },
-  });
-
   const deliveredTimeframes = new Set<string>();
-  const mtfTimeoutMs = Number(process.env.MTF_SCREENSHOT_TIMEOUT_MS ?? 90000);
 
-  if (process.env.ENABLE_RC5_1_MTF === 'true') {
-    let timedOut = false;
-    try {
-      const mtfWork = async () => {
-        const candles1m = await loadExecutionCandles1m(candidate.symbol, candleStore);
-        const capturedMtfCharts = await captureMultiTimeframeCharts(
-          {
-            '1m': candles1m,
-            '4h': candleStore.getCandles(candidate.symbol, '4h'),
-            '1h': candleStore.getCandles(candidate.symbol, '1h'),
-            '15m': candles15m,
-          },
-          candidate,
-          1000,
-          600,
-          100,
-          1,
-          ['1m', '1h']
-        );
-        const charts = capturedMtfCharts.some(item => item.timeframe === '15m')
-          ? capturedMtfCharts
-          : [
-              ...capturedMtfCharts,
-              { timeframe: '15m' as const, chart: capturedChart, candidate },
-            ];
-        const order: Record<string, number> = { '1m': 0, '15m': 1, '1h': 2, '4h': 3 };
-        let allOk = true;
-        for (const item of charts.sort((a, b) => (order[a.timeframe] ?? 99) - (order[b.timeframe] ?? 99))) {
-          if (timedOut) break;
-          if (deliveredTimeframes.has(item.timeframe)) continue;
-          const ok = await deliverRenderedChart(
-            candidate.symbol,
-            signalId,
-            item.timeframe,
-            item.chart.screenshotPng,
-            item.chart.metadata,
-            item.candidate === candidate ? candles15m : candleStore.getCandles(candidate.symbol, item.timeframe),
-            item.candidate
-          );
-          if (ok) {
-            deliveredTimeframes.add(item.timeframe);
-          }
-          allOk = allOk && ok;
-        }
-        return allOk;
-      };
-
-      await withTimeout(mtfWork(), mtfTimeoutMs, `Multi-timeframe screenshot capture timed out after ${mtfTimeoutMs}ms for ${candidate.symbol}`);
-    } catch (mtfError) {
-      timedOut = true;
-      console.warn(`[SignalDelivery] Multi-timeframe screenshot capture failed/timed out for ${candidate.symbol}, checking 15m fallback:`, mtfError);
-    }
+  // 1. Launch a single Chromium browser instance with fast headless args
+  let browser: Browser | null = null;
+  try {
+    browser = await launchChartBrowser();
+  } catch (launchErr) {
+    console.warn(`[SignalDelivery] Failed to launch Chromium browser for ${candidate.symbol}:`, launchErr);
   }
 
-  let fallbackOk = true;
-  if (!deliveredTimeframes.has('15m')) {
-    fallbackOk = await deliverRenderedChart(candidate.symbol, signalId, '15m', capturedChart.screenshotPng, capturedChart.metadata, candles15m, candidate);
-    if (fallbackOk) {
-      deliveredTimeframes.add('15m');
-    }
-  }
-
-  if (process.env.ENABLE_RC5_1_MTF === 'true' && !deliveredTimeframes.has('1h')) {
-    const candles1h = candleStore.getCandles(candidate.symbol, '1h');
-    if (candles1h.length > 0) {
+  try {
+    // 2. IMMEDIATE 15M DELIVERY: Render and send 15M chart first without any delay!
+    let delivered15m = false;
+    if (browser) {
       try {
-        const mapped1hCandidate = mapCandidateToExecutionCandles(candidate, candles1h);
-        const captured1h = await captureLightweightChartWithMetadata(candles1h, mapped1hCandidate, '1h');
-        const delivered1h = await deliverRenderedChart(candidate.symbol, signalId, '1h', captured1h.screenshotPng, captured1h.metadata, candles1h, mapped1hCandidate);
-        if (delivered1h) {
-          deliveredTimeframes.add('1h');
-        }
-      } catch (err1h) {
-        console.warn(`[SignalDelivery] Fallback 1h screenshot capture failed for ${candidate.symbol}:`, err1h);
+        const captured15m = await captureLightweightChartWithMetadata(candles15m, candidate, '15m', 1000, 600, 100, 1, browser);
+        delivered15m = await deliverRenderedChart(
+          candidate.symbol,
+          signalId,
+          '15m',
+          captured15m.screenshotPng,
+          captured15m.metadata,
+          candles15m,
+          candidate
+        );
+      } catch (err15m) {
+        console.warn(`[SignalDelivery] Lightweight 15m capture failed for ${candidate.symbol}:`, err15m);
       }
     }
+
+    // Fail-safe: if lightweight 15m failed or browser couldn't launch, use Canvas fallback immediately
+    if (!delivered15m) {
+      try {
+        console.warn(`[SignalDelivery] Retrying 15m with pure Canvas fallback for ${candidate.symbol}...`);
+        const fallbackPng = renderCandidateChart(candles15m, candidate, '15m');
+        delivered15m = await defaultChannelAdapter.sendPhoto(fallbackPng, `15M • ${candidate.symbol}`, { signalId });
+        recordScreenshotTelemetry({
+          type: 'screenshot',
+          signalId,
+          symbol: candidate.symbol,
+          timeframe: '15m',
+          chartLoadingTimeMs: null,
+          screenshotGenerationTimeMs: 0,
+          uploadTimeMs: 0,
+          success: delivered15m,
+          fallbackUsed: true,
+          oneMinuteAvailable: false,
+          fifteenMinuteFallback: true,
+          failureReason: delivered15m ? null : 'canvas photo upload failed',
+        });
+      } catch (canvasErr) {
+        console.error(`[SignalDelivery] Pure canvas fallback failed for ${candidate.symbol}:`, canvasErr);
+      }
+    }
+
+    if (delivered15m) {
+      deliveredTimeframes.add('15m');
+    }
+
+    recordRuntimeTrace({
+      signalId,
+      file: 'server/signalDeliveryProcessor.ts',
+      functionName: 'deliverSignalScreenshots',
+      timestamp: new Date().toISOString(),
+      input: { stage: 'Screenshot Capture', timeframe: '15m' },
+      output: { hasScreenshot: delivered15m },
+    });
+
+    // 3. MULTI-TIMEFRAME DELIVERY (1H & 1M):
+    if (process.env.ENABLE_RC5_1_MTF === 'true') {
+      // A) 1H Frame: Local in candleStore, zero network calls!
+      const candles1h = candleStore.getCandles(candidate.symbol, '1h');
+      if (candles1h.length >= 15 && !deliveredTimeframes.has('1h')) {
+        try {
+          const mapped1hCandidate = mapCandidateToExecutionCandles(candidate, candles1h);
+          let delivered1h = false;
+          if (browser) {
+            try {
+              const captured1h = await captureLightweightChartWithMetadata(candles1h, mapped1hCandidate, '1h', 1000, 600, 100, 1, browser);
+              delivered1h = await deliverRenderedChart(
+                candidate.symbol,
+                signalId,
+                '1h',
+                captured1h.screenshotPng,
+                captured1h.metadata,
+                candles1h,
+                mapped1hCandidate
+              );
+            } catch (err1h) {
+              console.warn(`[SignalDelivery] Lightweight 1h capture failed for ${candidate.symbol}:`, err1h);
+            }
+          }
+          if (!delivered1h) {
+            const fallback1h = renderCandidateChart(candles1h, mapped1hCandidate, '1h');
+            delivered1h = await defaultChannelAdapter.sendPhoto(fallback1h, `1H • ${candidate.symbol}`, { signalId });
+          }
+          if (delivered1h) {
+            deliveredTimeframes.add('1h');
+          }
+        } catch (err1h) {
+          console.warn(`[SignalDelivery] 1H delivery failed for ${candidate.symbol}:`, err1h);
+        }
+      }
+
+      // B) 1M Frame: Fetches live 1m execution candles for both Crypto and Forex
+      try {
+        const candles1m = await loadExecutionCandles1m(candidate.symbol, candleStore);
+        const last1m = candles1m[candles1m.length - 1];
+        // Allow up to 4 hours freshness (covers market close, weekend boundaries, etc.)
+        const isFresh1m = last1m && Math.abs(Date.now() - last1m.timestamp) < 14_400_000;
+        if (candles1m.length >= 15 && isFresh1m && !deliveredTimeframes.has('1m')) {
+          const mapped1mCandidate = mapCandidateToExecutionCandles(candidate, candles1m);
+          let delivered1m = false;
+          if (browser) {
+            try {
+              const captured1m = await captureLightweightChartWithMetadata(candles1m, mapped1mCandidate, '1m', 1000, 600, 100, 1, browser);
+              delivered1m = await deliverRenderedChart(
+                candidate.symbol,
+                signalId,
+                '1m',
+                captured1m.screenshotPng,
+                captured1m.metadata,
+                candles1m,
+                mapped1mCandidate
+              );
+            } catch (err1m) {
+              console.warn(`[SignalDelivery] Lightweight 1m capture failed for ${candidate.symbol}:`, err1m);
+            }
+          }
+          if (!delivered1m) {
+            const fallback1m = renderCandidateChart(candles1m, mapped1mCandidate, '1m');
+            delivered1m = await defaultChannelAdapter.sendPhoto(fallback1m, `1M • ${candidate.symbol}`, { signalId });
+          }
+          if (delivered1m) {
+            deliveredTimeframes.add('1m');
+          }
+        }
+      } catch (err1m) {
+        console.warn(`[SignalDelivery] 1M delivery skipped/failed for ${candidate.symbol}:`, err1m);
+      }
+    }
+  } finally {
+    if (browser) {
+      await closeBrowserSafely(browser);
+    }
   }
 
-  return fallbackOk && deliveredTimeframes.has('15m');
+  return deliveredTimeframes.has('15m');
 }
 
 async function deliverRenderedChart(
@@ -287,7 +361,10 @@ async function deliverRenderedChart(
     return false;
   }
   const uploadTimer = telemetryTimer();
-  const uploaded = await defaultChannelAdapter.sendPhoto(rendered, timeframe === '15m' ? undefined : `RC-5.1 ${timeframe.toUpperCase()} • ${candidate.symbol}`, { signalId });
+  const caption = timeframe === '15m'
+    ? `15M • ${candidate.symbol}`
+    : `RC-5.1 ${timeframe.toUpperCase()} • ${candidate.symbol}`;
+  const uploaded = await defaultChannelAdapter.sendPhoto(rendered, caption, { signalId });
   recordScreenshotTelemetry({
     type: 'screenshot',
     signalId,
@@ -306,10 +383,10 @@ async function deliverRenderedChart(
 }
 
 async function loadExecutionCandles1m(symbol: Symbol, candleStore: CandleStore) {
-  const fetchTimeoutMs = Number(process.env.MTF_1M_FETCH_TIMEOUT_MS ?? 65000);
+  const fetchTimeoutMs = Number(process.env.MTF_1M_FETCH_TIMEOUT_MS ?? 8000);
   try {
     const fetched1m = await withTimeout(
-      fetchCandles(symbol, '1m', 200),
+      fetchCandles(symbol, '1m', 100),
       fetchTimeoutMs,
       `1m candle fetch timed out after ${fetchTimeoutMs}ms for ${symbol}`
     );
@@ -317,7 +394,7 @@ async function loadExecutionCandles1m(symbol: Symbol, candleStore: CandleStore) 
       candleStore.appendCandle(symbol, '1m', candle);
     }
   } catch (err) {
-    console.warn(`[SignalDelivery] 1m candle fetch failed/timed out for ${symbol}, using cached store candles:`, err);
+    console.warn(`[SignalDelivery] 1m candle fetch failed/timed out for ${symbol}, using store candles:`, err);
   }
   return candleStore.getCandles(symbol, '1m');
 }
@@ -408,6 +485,7 @@ function markCandidateAsNotified(store: NotifiedStore, candidate: QueuedSignalDe
   if (candidate.dedupeKey) store.markAsNotified(candidate.dedupeKey);
   const impulseKey = candidateImpulseKey(candidate);
   if (impulseKey) store.markAsNotified(impulseKey);
+  store.recordSymbolNotification(candidate.symbol, candidate.marketDataTimestamp ?? Date.now());
   try {
     ActivePoiWatchlist.getInstance().markPoiTested(candidate.symbol, candidate.dedupeKey ?? candidate.uniqueKey);
   } catch {

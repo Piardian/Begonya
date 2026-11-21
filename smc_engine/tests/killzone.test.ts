@@ -126,4 +126,47 @@ describe('Killzone Filtering System (TRT / UTC+3)', () => {
     expect(evaluateKillzoneFilter(new Date('2026-07-10T17:30:00-04:00')).reason).toBe('friday_new_york_closed');
     expect(evaluateKillzoneFilter(new Date('2026-07-13T07:30:00+01:00')).reason).toBe('monday_before_london_open');
   });
+
+  test('restricts NAS100 to regular New York market window (09:40-16:20 NY)', () => {
+    process.env.ENABLE_PVP_KILLZONE_BYPASS = 'true';
+    expect(evaluateKillzoneFilter(new Date('2026-07-07T09:30:00-04:00'), 'NAS100')).toEqual({
+      active: false,
+      reason: 'us_equity_market_closed',
+      profile: 'PRODUCTION',
+      filter: 'ACTIVE',
+    });
+    expect(evaluateKillzoneFilter(new Date('2026-07-07T10:15:00-04:00'), 'NAS100')).toEqual({
+      active: true,
+      reason: 'pvp_killzone_bypass',
+      profile: 'PVP_ACCELERATION',
+      filter: 'BYPASSED',
+    });
+    expect(evaluateKillzoneFilter(new Date('2026-07-07T16:25:00-04:00'), 'NAS100')).toEqual({
+      active: false,
+      reason: 'us_equity_market_closed',
+      profile: 'PRODUCTION',
+      filter: 'ACTIVE',
+    });
+  });
+
+  test('blocks signals during Asian Session Shield (00:00 - 09:00 TSİ)', () => {
+    process.env.ENABLE_ASIAN_SESSION_SHIELD = 'true';
+    try {
+      // 04:15 TSİ (Asian session night)
+      const resNight = evaluateKillzoneFilter(new Date('2026-11-17T04:15:00+03:00'), 'XAUUSD');
+      expect(resNight.active).toBe(false);
+      expect(resNight.reason).toBe('asian_session_shield_00_to_09_tsi');
+
+      // Crypto is also shielded when enabled
+      const resCryptoNight = evaluateKillzoneFilter(new Date('2026-11-17T07:00:00+03:00'), 'SOLUSD');
+      expect(resCryptoNight.active).toBe(false);
+      expect(resCryptoNight.reason).toBe('asian_session_shield_00_to_09_tsi');
+
+      // 10:30 TSİ (Outside Asian session, London session open)
+      const resDay = evaluateKillzoneFilter(new Date('2026-11-17T10:30:00+03:00'), 'EURUSD');
+      expect(resDay.reason).not.toBe('asian_session_shield_00_to_09_tsi');
+    } finally {
+      delete process.env.ENABLE_ASIAN_SESSION_SHIELD;
+    }
+  });
 });

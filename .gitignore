@@ -53,3 +53,10 @@ smc_engine/tests/temp_*/
 Thumbs.db
 .aider*
 .codex*
+
+.pytest_tmp*/
+macro_engine/gateways/tmp*
+shared/tmp*
+research/**/measurements/
+research/**/signal-flow-*/
+research/**/*.jsonl

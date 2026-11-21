@@ -12,6 +12,16 @@ export type LtfExecutionPhase =
   | 'INVALIDATED'
   | 'EXPIRED';
 
+export type LtfEntryModel = 'BREAKER' | 'FVG' | 'BREAKER_OR_FVG';
+
+export interface LtfBreakerBlock {
+  readonly breakerHigh: number;
+  readonly breakerLow: number;
+  readonly breakerMid: number;
+  readonly formedAtIndex: number;
+  readonly chochLevel: number;
+}
+
 export interface LtfPoiContext {
   readonly id: string;
   readonly symbol: string;
@@ -24,6 +34,21 @@ export interface LtfPoiContext {
   readonly maxMonitoringBars?: number; // max 1M bars to monitor (default 60 = 1 hour)
   readonly targetRR?: number; // default 3.0R
   readonly breakEvenAtR?: number; // default 1.0R
+  /** Optional stop buffer beyond the 1M sweep extreme (pips). Default 1.5 pips. */
+  readonly stopBufferPips?: number;
+  /**
+   * Optional fixed structural target (e.g. the 15M plan target that is already capped
+   * in front of the opposing zone). When set, TP is this price and targetRR is derived
+   * from the 1M entry/stop geometry instead of a fixed R multiple.
+   */
+  readonly targetPrice?: number;
+  /**
+   * Entry execution model:
+   * - 'BREAKER': Limit entry on Breaker Block retest (default)
+   * - 'FVG': Limit entry on Fair Value Gap 50% CE
+   * - 'BREAKER_OR_FVG': Retest whichever forms closer to market
+   */
+  readonly entryModel?: LtfEntryModel;
 }
 
 export interface LtfSweepEvent {
@@ -42,6 +67,7 @@ export interface LtfDisplacementEvent {
   readonly chochLevel: number;
   readonly bodyRatio: number;
   readonly rangePips: number;
+  readonly breakerBlock?: LtfBreakerBlock;
 }
 
 export interface LtfFvgImbalance {
@@ -61,6 +87,8 @@ export interface LtfOrderDetails {
   readonly targetRR: number;
   readonly sweepExtreme: number;
   readonly fvgMid: number;
+  readonly breakerBlock?: LtfBreakerBlock;
+  readonly entryModel?: LtfEntryModel;
 }
 
 export interface LtfMachineSnapshot {
@@ -69,6 +97,7 @@ export interface LtfMachineSnapshot {
   readonly poiPenetratedIndex?: number;
   readonly sweepEvent?: LtfSweepEvent;
   readonly displacementEvent?: LtfDisplacementEvent;
+  readonly breakerBlock?: LtfBreakerBlock;
   readonly fvgImbalance?: LtfFvgImbalance;
   readonly order?: LtfOrderDetails;
   readonly entryTimestamp?: number;
@@ -96,6 +125,7 @@ export class LtfExecutionStateMachine {
   private poiPenetratedIndex = -1;
   private sweepEvent?: LtfSweepEvent;
   private displacementEvent?: LtfDisplacementEvent;
+  private breakerBlock?: LtfBreakerBlock;
   private fvgImbalance?: LtfFvgImbalance;
   private order?: LtfOrderDetails;
 
@@ -131,6 +161,7 @@ export class LtfExecutionStateMachine {
       poiPenetratedIndex: this.poiPenetratedIndex >= 0 ? this.poiPenetratedIndex : undefined,
       sweepEvent: this.sweepEvent,
       displacementEvent: this.displacementEvent,
+      breakerBlock: this.breakerBlock,
       fvgImbalance: this.fvgImbalance,
       order: this.order,
       entryTimestamp: this.entryTimestamp,
@@ -160,12 +191,12 @@ export class LtfExecutionStateMachine {
       this.phase !== 'EXPIRED'
     ) {
       if (this.phase === 'WATCHING_POI_TOUCH') {
-        const maxWaitTouchBars = 1440; // 24 hours max wait for retest
+        const maxWaitTouchBars = 72 * 60; // 72 hours max wait for retest (4320 bars)
         if (this.candles1m.length > maxWaitTouchBars) {
           this.phase = 'EXPIRED';
           this.outcome = 'EXPIRED';
           this.exitTimestamp = candle.timestamp;
-          this.terminationReason = `15M POI kutusuna ${maxWaitTouchBars} bar (24 saat) boyunca geri çekilme gelmedi (Retest Yok).`;
+          this.terminationReason = `15M POI kutusuna ${maxWaitTouchBars} bar (72 saat) boyunca geri çekilme gelmedi (Retest Yok).`;
           return this.phase;
         }
       } else {
@@ -260,13 +291,14 @@ export class LtfExecutionStateMachine {
       const displacement = this.evaluate1mDisplacement(cIdx);
       if (displacement && displacement.displaced) {
         this.displacementEvent = displacement;
+        this.breakerBlock = displacement.breakerBlock;
         this.phase = 'DISPLACEMENT_CONFIRMED';
 
         // Immediately identify FVG from the displacement candle
         const fvg = this.evaluate1mFvg(cIdx);
         if (fvg) {
           this.fvgImbalance = fvg;
-          this.order = this.buildLtfOrder(fvg, this.sweepEvent!.sweepExtremePrice);
+          this.order = this.buildLtfOrder(fvg, this.sweepEvent!.sweepExtremePrice, this.breakerBlock);
           this.phase = 'LIMIT_ARMED';
         }
       }
@@ -516,6 +548,15 @@ export class LtfExecutionStateMachine {
       if (c.close <= c.open) return null; // Must be bullish
       const chochLevel = Math.max(...searchBars.map(b => b.high));
       if (c.close > chochLevel) {
+        const bbCandle = searchBars.find(b => b.high === chochLevel) || c;
+        const bbIdx = this.candles1m.indexOf(bbCandle);
+        const breakerBlock: LtfBreakerBlock = {
+          breakerHigh: bbCandle.high,
+          breakerLow: bbCandle.low,
+          breakerMid: (bbCandle.high + bbCandle.low) * 0.5,
+          formedAtIndex: bbIdx >= 0 ? bbIdx : currentIdx - 1,
+          chochLevel,
+        };
         return {
           displaced: true,
           candleIndex: currentIdx,
@@ -523,12 +564,22 @@ export class LtfExecutionStateMachine {
           chochLevel,
           bodyRatio,
           rangePips: range / this.context.pipSize,
+          breakerBlock,
         };
       }
     } else {
       if (c.close >= c.open) return null; // Must be bearish
       const chochLevel = Math.min(...searchBars.map(b => b.low));
       if (c.close < chochLevel) {
+        const bbCandle = searchBars.find(b => b.low === chochLevel) || c;
+        const bbIdx = this.candles1m.indexOf(bbCandle);
+        const breakerBlock: LtfBreakerBlock = {
+          breakerHigh: bbCandle.high,
+          breakerLow: bbCandle.low,
+          breakerMid: (bbCandle.high + bbCandle.low) * 0.5,
+          formedAtIndex: bbIdx >= 0 ? bbIdx : currentIdx - 1,
+          chochLevel,
+        };
         return {
           displaced: true,
           candleIndex: currentIdx,
@@ -536,6 +587,7 @@ export class LtfExecutionStateMachine {
           chochLevel,
           bodyRatio,
           rangePips: range / this.context.pipSize,
+          breakerBlock,
         };
       }
     }
@@ -606,17 +658,27 @@ export class LtfExecutionStateMachine {
 
   private buildLtfOrder(
     fvg: LtfFvgImbalance,
-    sweepExtremePrice: number
+    sweepExtremePrice: number,
+    breakerBlock?: LtfBreakerBlock
   ): LtfOrderDetails {
     const isLong = this.context.direction === 'long';
     const pip = this.context.pipSize;
-    const targetRR = this.context.targetRR ?? 3.0;
+    const model = this.context.entryModel ?? 'BREAKER';
 
-    // Sniper Entry: %50 Consequent Encroachment (fvgMid)
-    const entryPrice = fvg.fvgMid;
+    let entryPrice: number;
+    if (model === 'BREAKER' && breakerBlock) {
+      // Breaker Block entry: Retest to Breaker High for Long, Breaker Low for Short
+      entryPrice = isLong ? breakerBlock.breakerHigh : breakerBlock.breakerLow;
+    } else if (model === 'FVG' || !breakerBlock) {
+      entryPrice = fvg.fvgMid;
+    } else {
+      // BREAKER_OR_FVG: whichever is closer / optimal
+      const bbEntry = isLong ? breakerBlock.breakerHigh : breakerBlock.breakerLow;
+      entryPrice = isLong ? Math.max(bbEntry, fvg.fvgMid) : Math.min(bbEntry, fvg.fvgMid);
+    }
 
-    // Stop Loss: 1.5 pip beyond the exact 1M sweep wick extreme
-    const buffer = 1.5 * pip;
+    // Stop Loss: buffer (default 1.5 pip) beyond the exact 1M sweep wick extreme
+    const buffer = (this.context.stopBufferPips ?? 1.5) * pip;
     const stopLoss = isLong
       ? sweepExtremePrice - buffer
       : sweepExtremePrice + buffer;
@@ -624,9 +686,17 @@ export class LtfExecutionStateMachine {
     const riskDistance = Math.abs(entryPrice - stopLoss);
     const riskPips = riskDistance / pip;
 
-    const takeProfit = isLong
-      ? entryPrice + riskDistance * targetRR
-      : entryPrice - riskDistance * targetRR;
+    const fixedTarget = this.context.targetPrice;
+    const hasFixedTarget = fixedTarget !== undefined && Number.isFinite(fixedTarget) && riskDistance > 0;
+    const targetRR = hasFixedTarget
+      ? (isLong ? fixedTarget - entryPrice : entryPrice - fixedTarget) / riskDistance
+      : (this.context.targetRR ?? 3.0);
+
+    const takeProfit = hasFixedTarget
+      ? fixedTarget
+      : isLong
+        ? entryPrice + riskDistance * targetRR
+        : entryPrice - riskDistance * targetRR;
 
     return {
       entryPrice: Math.round(entryPrice * 100000) / 100000,
@@ -637,6 +707,8 @@ export class LtfExecutionStateMachine {
       targetRR,
       sweepExtreme: sweepExtremePrice,
       fvgMid: fvg.fvgMid,
+      breakerBlock,
+      entryModel: model,
     };
   }
 }

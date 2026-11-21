@@ -1,9 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { JsonlEvidenceStore } from './evidenceStore';
+import { atomicWriteFileSync } from './atomicFile';
+import { JsonlEvidenceStore, EvidenceStore } from './evidenceStore';
 import type { NotificationCandidate } from './pipeline';
-import type { StoredCandle } from './candleStore';
+import { CandleStore, StoredCandle } from './candleStore';
 import type { OrderBlock, FVG } from '../src/types';
+import type { FeasibleEntryRange } from '../src/tradeExpectancyEngine';
+import { recordSignalFlowEvent } from './signalFlowMeasurement';
 import { detectAssetClass, getPipSize } from '../src/assetMetrics';
 import { selectPaperTarget } from '../src/paperOutcomeTracker';
 import { FileSignalLedger } from './signalLedger';
@@ -17,6 +20,7 @@ import {
   estimateDynamicTransactionCost,
   ForecastHorizonType,
   MacroGatingCohortType,
+  classifyPlannedHorizon,
 } from './macroOutcomeEvidence';
 
 export type PaperOutcomeType = 'TP' | 'SL' | 'BE' | 'EXPIRED' | 'CANCELLED' | 'UNKNOWN';
@@ -44,6 +48,9 @@ export interface TrackedSignal {
   lastProcessedCandleTimestamp: number;
   beArmed: boolean;
   partialTpTaken?: boolean;
+  tp2Taken?: boolean;
+  trailingArmed?: boolean;
+  trailingStopR?: number;
   maximumFavorableExcursion: number;
   maximumAdverseExcursion: number;
   status: 'WAITING_ENTRY' | 'OPEN' | 'CLOSED';
@@ -58,6 +65,15 @@ export interface TrackedSignal {
   isShadowCounterfactual: boolean;
   ambiguousIntracandleConflict: boolean;
   signalGeneratedAt: string;
+  signalAvailableAtMs?: number;
+  candleClosedAt?: string;
+  plannedHoldingTimeMs?: number;
+  executionPolicyId?: string;
+  partialTpEnabled?: boolean;
+  executionConfig?: PaperOutcomeTrackerConfig;
+  plannedStopLoss?: number;
+  plannedTakeProfit?: number;
+  plannedEntryRange?: FeasibleEntryRange;
 }
 
 interface TrackerState {
@@ -74,17 +90,25 @@ export interface PaperOutcomeTrackerConfig {
   readonly partialTpAtR?: number;
   readonly partialTpRatio?: number;
   readonly enablePartialTp?: boolean;
+  readonly enableTieredTrailing?: boolean;
+  readonly tp2AtR?: number;
+  readonly tp2Ratio?: number;
+  readonly trailingRatio?: number;
 }
 
 const DEFAULT_CONFIG: PaperOutcomeTrackerConfig = Object.freeze({
-  entryExpiryMs: 16 * 15 * 60 * 1000,
+  entryExpiryMs: 72 * 60 * 60 * 1000, // 72 Hours (3 Days) Entry Expiration Window
   maxHoldBars: 32,
   riskReward: 2,
-  breakEvenAtR: 1.35,
+  breakEvenAtR: 1.0, // 1.0R Move to Break-Even & Take 50% TP
   stopBufferPips: 2,
-  partialTpAtR: 1.2,
+  partialTpAtR: 1.0, // 50% TP at 1.0R
   partialTpRatio: 0.5,
-  enablePartialTp: false,
+  enablePartialTp: true,
+  enableTieredTrailing: true,
+  tp2AtR: 2.0, // 25% TP at 2.0R & Arm Trailing Stop
+  tp2Ratio: 0.25,
+  trailingRatio: 0.25,
 });
 
 export function calculateAssetCalibratedStopBuffer(symbol: string, zoneLow: number, zoneHigh: number): number {
@@ -180,21 +204,266 @@ export function touchesZoneWithSpread(
   }
 }
 
+export interface BreakerEvaluationResult {
+  readonly status: 'FILLED' | 'WAITING_CHOH_OR_RETEST' | 'CANCELLED';
+  readonly entryPrice?: number;
+  readonly stopLoss?: number;
+  readonly entryTimestamp?: number;
+  readonly reason?: string;
+}
+
+export function evaluate1mChochRetestBosEntry(
+  signal: TrackedSignal,
+  current15mCandle: StoredCandle,
+  candles1m: readonly StoredCandle[]
+): BreakerEvaluationResult {
+  const isLong = signal.direction === 'long';
+  const buffer = calculateAssetCalibratedStopBuffer(signal.symbol, signal.zoneLow, signal.zoneHigh);
+  const invalidationLevel = isLong ? signal.zoneLow - buffer : signal.zoneHigh + buffer;
+
+  const maxCandleTime = current15mCandle.timestamp + 15 * 60 * 1000;
+  const window1m = candles1m
+    .filter(c => c.timestamp >= (signal.signalAvailableAtMs ?? signal.signalTimestamp) && c.timestamp <= maxCandleTime)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  if (window1m.length === 0) {
+    return { status: 'WAITING_CHOH_OR_RETEST' };
+  }
+
+  // 1. Find the first 1M candle that enters/touches the 15M POI zone
+  let touchIdx = -1;
+  for (let i = 0; i < window1m.length; i++) {
+    const c = window1m[i];
+    const breached = isLong ? c.close < invalidationLevel : c.close > invalidationLevel;
+    if (breached) {
+      return {
+        status: 'CANCELLED',
+        reason: '1M bar closed past zone invalidation level before touch.',
+      };
+    }
+
+    const touched = isLong
+      ? c.low <= signal.zoneHigh && c.high >= signal.zoneLow
+      : c.high >= signal.zoneLow && c.low <= signal.zoneHigh;
+
+    if (touched) {
+      touchIdx = i;
+      break;
+    }
+  }
+
+  if (touchIdx === -1) {
+    return { status: 'WAITING_CHOH_OR_RETEST' };
+  }
+
+  // 2. Monitor from touchIdx onwards for 1M Sweep + CHoCH + Retest (Fib/BB/FVG) + BOS Market Entry
+  let sweepIdx = -1;
+  let sweepExtreme = isLong ? Infinity : -Infinity;
+  let chochLevel = 0;
+  let breakerHigh = 0;
+  let breakerLow = 0;
+
+  for (let i = touchIdx; i < window1m.length; i++) {
+    const c = window1m[i];
+
+    // Invalidation check
+    const breached = isLong ? c.close < invalidationLevel : c.close > invalidationLevel;
+    if (breached && sweepIdx === -1) {
+      return {
+        status: 'CANCELLED',
+        reason: '1M bar closed through zone invalidation level before 1M CHoCH confirmation.',
+      };
+    }
+
+    // A) Detect 1M Sweep
+    if (sweepIdx === -1 && i >= touchIdx + 1) {
+      const priorBars = window1m.slice(touchIdx, i);
+      if (priorBars.length >= 1) {
+        const range = c.high - c.low;
+        if (range > 0) {
+          if (isLong) {
+            const priorLow = Math.min(...priorBars.map(b => b.low));
+            if (c.low < priorLow) {
+              const lowerWick = Math.min(c.open, c.close) - c.low;
+              if (lowerWick / range >= 0.25 || c.close >= priorLow) {
+                sweepIdx = i;
+                sweepExtreme = c.low;
+                chochLevel = Math.max(...priorBars.map(b => b.high));
+                const bbCandle = priorBars.find(b => b.high === chochLevel) || c;
+                breakerHigh = bbCandle.high;
+                breakerLow = bbCandle.low;
+              }
+            }
+          } else {
+            const priorHigh = Math.max(...priorBars.map(b => b.high));
+            if (c.high > priorHigh) {
+              const upperWick = c.high - Math.max(c.open, c.close);
+              if (upperWick / range >= 0.25 || c.close <= priorHigh) {
+                sweepIdx = i;
+                sweepExtreme = c.high;
+                chochLevel = Math.min(...priorBars.map(b => b.low));
+                const bbCandle = priorBars.find(b => b.low === chochLevel) || c;
+                breakerHigh = bbCandle.high;
+                breakerLow = bbCandle.low;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // B) Sweep validity and CHoCH Displacement
+    if (sweepIdx !== -1) {
+      if (isLong ? c.low < sweepExtreme : c.high > sweepExtreme) {
+        // Deeper sweep occurred: update sweep extreme and recalculate chochLevel / breaker block
+        sweepExtreme = isLong ? c.low : c.high;
+        sweepIdx = i;
+        const priorBars = window1m.slice(touchIdx, i);
+        chochLevel = isLong ? Math.max(...priorBars.map(b => b.high)) : Math.min(...priorBars.map(b => b.low));
+        const bbCandle = priorBars.find(b => isLong ? b.high === chochLevel : b.low === chochLevel) || c;
+        breakerHigh = bbCandle.high;
+        breakerLow = bbCandle.low;
+        continue;
+      }
+
+      const sweepViolated = isLong ? c.close < sweepExtreme : c.close > sweepExtreme;
+      if (sweepViolated) {
+        // Deeper sweep closed beyond extreme, reset sweep and continue
+        sweepIdx = -1;
+        sweepExtreme = isLong ? Infinity : -Infinity;
+        continue;
+      }
+
+      // Check for 1M CHoCH (Character Change break)
+      if (i > sweepIdx && i <= sweepIdx + 12) {
+        const chochBroken = isLong ? c.close > chochLevel : c.close < chochLevel;
+        if (chochBroken) {
+          // CHoCH Confirmed! Structural impulse formed
+          let chochImpulseHigh = isLong ? c.high : chochLevel;
+          let chochImpulseLow = isLong ? chochLevel : c.low;
+
+          // 2. Breaker Block level
+          const breakerLevel = isLong ? breakerHigh : breakerLow;
+
+          // 3. FVG from displacement
+          let fvgLevel: number | undefined;
+          if (i >= 2) {
+            const prev2 = window1m[i - 2];
+            if (isLong && c.low > prev2.high) {
+              fvgLevel = c.low;
+            } else if (!isLong && c.high < prev2.low) {
+              fvgLevel = c.high;
+            }
+          }
+
+          let retestAchieved = false;
+          let retestExtreme = isLong ? Infinity : -Infinity;
+
+          // Check subsequent 1M bars for Retest, then BOS
+          for (let k = i + 1; k < window1m.length; k++) {
+            const bar = window1m[k];
+
+            // Invalidation: Price violates 1M sweep extreme stop before BOS
+            const sweepBreached = isLong ? bar.close < sweepExtreme : bar.close > sweepExtreme;
+            if (sweepBreached) {
+              return {
+                status: 'CANCELLED',
+                reason: 'Price violated 1M sweep extreme stop before BOS confirmation.',
+              };
+            }
+
+            // Step A: Waiting for Retest (Fib 0.5 / Breaker / FVG / iFVG)
+            // Even if price continues to trend higher/lower for several hours before retesting,
+            // the impulse expands dynamically until a retest into the discount/premium pool occurs.
+            if (!retestAchieved) {
+              if (isLong) {
+                chochImpulseHigh = Math.max(chochImpulseHigh, bar.high);
+              } else {
+                chochImpulseLow = Math.min(chochImpulseLow, bar.low);
+              }
+
+              // Dynamic Fib 0.5 based on the full expanded impulse
+              const dynamicFib50 = isLong
+                ? sweepExtreme + (chochImpulseHigh - sweepExtreme) * 0.5
+                : sweepExtreme - (sweepExtreme - chochImpulseLow) * 0.5;
+
+              // Retest threshold: discount/premium mitigation level (Fib 0.5, Breaker, or FVG/iFVG)
+              const dynamicRetestThreshold = isLong
+                ? Math.max(dynamicFib50, breakerLevel, fvgLevel ?? 0)
+                : Math.min(dynamicFib50, breakerLevel, fvgLevel ?? Infinity);
+
+              const touchedRetest = isLong
+                ? bar.low <= dynamicRetestThreshold && bar.low >= sweepExtreme
+                : bar.high >= dynamicRetestThreshold && bar.high <= sweepExtreme;
+
+              if (touchedRetest) {
+                retestAchieved = true;
+                retestExtreme = isLong ? bar.low : bar.high;
+              }
+              continue;
+            }
+
+            // Step B: Retest achieved, update retest pullback extreme
+            if (isLong) {
+              retestExtreme = Math.min(retestExtreme, bar.low);
+            } else {
+              retestExtreme = Math.max(retestExtreme, bar.high);
+            }
+
+            // Step C: BOS (Break of Structure) out of the retest -> Instant Market Order
+            const bosConfirmed = isLong
+              ? bar.close > chochImpulseHigh || bar.high > chochImpulseHigh
+              : bar.close < chochImpulseLow || bar.low < chochImpulseLow;
+
+            if (bosConfirmed) {
+              // BOS CONFIRMED! INSTANT MARKET ENTRY!
+              const entryPrice = bar.close;
+              const stopLoss = isLong ? retestExtreme - buffer : retestExtreme + buffer;
+
+              // Ensure valid risk distance
+              if (isLong ? stopLoss >= entryPrice : stopLoss <= entryPrice) {
+                continue;
+              }
+
+              return {
+                status: 'FILLED',
+                entryPrice,
+                stopLoss,
+                entryTimestamp: bar.timestamp,
+                reason: '1M CHoCH -> Retest (Fib0.5/Breaker/FVG) -> BOS confirmed market entry.',
+              };
+            }
+          }
+
+          // If CHoCH happened and waiting for retest or BOS
+          return { status: 'WAITING_CHOH_OR_RETEST' };
+        }
+      }
+    }
+  }
+
+  return { status: 'WAITING_CHOH_OR_RETEST' };
+}
+
+export const evaluate1mChOChBreakerEntry = evaluate1mChochRetestBosEntry;
+
 export class PaperOutcomeTracker {
   private static instance: PaperOutcomeTracker | null = null;
 
   private readonly config: PaperOutcomeTrackerConfig;
   private readonly statePath: string;
-  private readonly evidenceStore: JsonlEvidenceStore;
+  private readonly evidenceStore: EvidenceStore;
   private readonly macroOutcomeStore: MacroOutcomeStore;
   private readonly signalLedger: FileSignalLedger;
+  private readonly candleStore: CandleStore;
   private state: TrackerState;
 
   constructor(options?: {
     readonly statePath?: string;
-    readonly evidenceStore?: JsonlEvidenceStore;
+    readonly evidenceStore?: EvidenceStore;
     readonly macroOutcomeStore?: MacroOutcomeStore;
     readonly signalLedger?: FileSignalLedger;
+    readonly candleStore?: CandleStore;
     readonly config?: Partial<PaperOutcomeTrackerConfig>;
   }) {
     this.config = Object.freeze({ ...DEFAULT_CONFIG, ...(options?.config ?? {}) });
@@ -206,14 +475,18 @@ export class PaperOutcomeTracker {
     this.evidenceStore = options?.evidenceStore ?? new JsonlEvidenceStore();
     this.macroOutcomeStore = options?.macroOutcomeStore ?? new FileMacroOutcomeStore();
     this.signalLedger = options?.signalLedger ?? new FileSignalLedger();
+    this.candleStore = options?.candleStore ?? new CandleStore(
+      options?.statePath ? path.dirname(options.statePath) : undefined
+    );
     this.state = this.loadState();
   }
 
   public static getInstance(options?: {
     readonly statePath?: string;
-    readonly evidenceStore?: JsonlEvidenceStore;
+    readonly evidenceStore?: EvidenceStore;
     readonly macroOutcomeStore?: MacroOutcomeStore;
     readonly signalLedger?: FileSignalLedger;
+    readonly candleStore?: CandleStore;
     readonly config?: Partial<PaperOutcomeTrackerConfig>;
   }): PaperOutcomeTracker {
     if (!PaperOutcomeTracker.instance) {
@@ -229,7 +502,7 @@ export class PaperOutcomeTracker {
   registerCandidate(
     candidate: NotificationCandidate,
     macroSnapshot?: MacroSnapshot,
-    options?: { readonly isShadowCounterfactual?: boolean }
+    options?: { readonly isShadowCounterfactual?: boolean; readonly observedAtMs?: number }
   ): void {
     const signalId = candidate.signalId ?? candidate.uniqueKey;
     const existing = this.state.signals[signalId];
@@ -241,16 +514,20 @@ export class PaperOutcomeTracker {
       : { low: (candidate.poi as FVG).gapLow, high: (candidate.poi as FVG).gapHigh };
     const signalTimestamp = candidate.marketDataTimestamp ?? candidate.signalContext?.timestamp ?? Date.now();
 
-    const snapshot = macroSnapshot ?? captureMacroSnapshot(candidate, signalTimestamp);
+    const registeredAt = options?.observedAtMs ?? Date.now();
+    const snapshot = macroSnapshot ?? captureMacroSnapshot(candidate, registeredAt);
 
     // Ex-ante forecast horizon determined from timeframe structure at signal emission (NOT ex-post holding time)
-    const exAnteForecastHorizon: ForecastHorizonType = 'SCALP_INTRADAY';
+    const plannedHoldingTimeMs = this.config.maxHoldBars * 15 * 60 * 1000;
+    const exAnteForecastHorizon = classifyPlannedHorizon(plannedHoldingTimeMs);
 
-    const isShadow = options?.isShadowCounterfactual ?? (snapshot.macroAction !== 'PROCEED');
-    const macroGatingCohort: MacroGatingCohortType = snapshot.macroAction === 'PROCEED'
+    const macroAllowed = candidate.macroEvaluation?.allowed ?? !['VETO', 'WAIT'].includes(snapshot.macroAction);
+    const isShadow = options?.isShadowCounterfactual ?? !macroAllowed;
+    const macroGatingCohort: MacroGatingCohortType = macroAllowed
       ? 'MACRO_APPROVED'
       : 'MACRO_BLOCKED';
-    const macroDecisionAtSignal = snapshot.macroAction === 'PROCEED' ? 'PROCEED' : 'BLOCK';
+    const macroDecisionAtSignal = macroAllowed ? 'PROCEED'
+      : snapshot.macroAction === 'WAIT' ? 'WAIT' : 'BLOCK';
 
     this.state.signals[signalId] = {
       signalId,
@@ -259,7 +536,7 @@ export class PaperOutcomeTracker {
       signalTimestamp,
       poiType: candidate.poiType,
       grade: candidate.gradeResult?.grade ?? 'B',
-      smcScore: candidate.macroEvaluation?.begonyaScore ?? candidate.gradeResult?.totalScore ?? 80,
+      smcScore: candidate.gradeResult?.totalScore ?? 80,
       macroSnapshot: snapshot,
       liquidityMagnet: candidate.liquidityMagnet,
       opposingObstacle: candidate.opposingObstacle,
@@ -274,6 +551,9 @@ export class PaperOutcomeTracker {
       lastProcessedCandleTimestamp: signalTimestamp,
       beArmed: false,
       partialTpTaken: false,
+      tp2Taken: false,
+      trailingArmed: false,
+      trailingStopR: undefined,
       maximumFavorableExcursion: 0,
       maximumAdverseExcursion: 0,
       status: 'WAITING_ENTRY',
@@ -282,11 +562,24 @@ export class PaperOutcomeTracker {
       macroDecisionAtSignal,
       isShadowCounterfactual: isShadow,
       ambiguousIntracandleConflict: false,
-      signalGeneratedAt: new Date(signalTimestamp).toISOString(),
+      signalGeneratedAt: new Date(registeredAt).toISOString(),
+      signalAvailableAtMs: Math.max(signalTimestamp + 15 * 60000, registeredAt),
+      candleClosedAt: new Date(signalTimestamp + 15 * 60000).toISOString(),
+      plannedHoldingTimeMs,
+      partialTpEnabled: Boolean(this.config.enablePartialTp),
+      executionPolicyId: `paper-v3:strict-bar1:sl-first:plan-${candidate.expectancyPlan?.version ?? 'fallback'}${candidate.expectancyPlan?.version === 'v1.2' ? ':fixed-entry-band:closed-m15' : ''}:${JSON.stringify(this.config)}`,
+      executionConfig: this.config,
+      plannedStopLoss: candidate.expectancyPlan?.version === 'v1.1' || candidate.expectancyPlan?.version === 'v1.2' ? candidate.expectancyPlan.stopLoss : undefined,
+      plannedTakeProfit: candidate.expectancyPlan?.version === 'v1.1' || candidate.expectancyPlan?.version === 'v1.2' ? candidate.expectancyPlan.tp2.price : undefined,
+      plannedEntryRange: candidate.expectancyPlan?.entryRange ?? undefined,
     };
     this.persist();
 
     // Record base SIGNAL_ISSUED
+    recordSignalFlowEvent('PAPER_REGISTERED', { signalId, symbol: candidate.symbol,
+      poiId: candidate.dedupeKey ?? candidate.uniqueKey, signalGeneratedAt: new Date(registeredAt).toISOString(),
+      executionPolicyId: this.state.signals[signalId].executionPolicyId, macroAllowed,
+      plan: candidate.expectancyPlan ?? null, macroSnapshot: snapshot });
     void this.signalLedger.ensureSignalIssued({
       signalId,
       symbol: candidate.symbol,
@@ -303,7 +596,7 @@ export class PaperOutcomeTracker {
       score: candidate.gradeResult?.totalScore ?? 0,
       entryAllowed: candidate.gradeResult?.entryAllowed ?? true,
       macro: snapshot ? {
-        allowed: snapshot.macroAction === 'PROCEED',
+        allowed: macroAllowed,
         action: snapshot.macroAction,
         mappedMacroKey: candidate.symbol,
         tradeDirection: candidate.tradeDirection,
@@ -327,7 +620,9 @@ export class PaperOutcomeTracker {
       if (signal.symbol !== symbol || signal.status === 'CLOSED') continue;
 
       const newCandles = candles
-        .filter(candle => candle.timestamp > signal.lastProcessedCandleTimestamp)
+        .filter(candle => candle.timestamp > signal.lastProcessedCandleTimestamp &&
+          candle.timestamp >= (signal.signalAvailableAtMs ?? signal.signalTimestamp) &&
+          (!signal.executionPolicyId?.includes('plan-v1.2') || candle.timestamp + 15 * 60_000 <= Date.now()))
         .sort((a, b) => a.timestamp - b.timestamp);
 
       for (const candle of newCandles) {
@@ -350,13 +645,22 @@ export class PaperOutcomeTracker {
   }
 
   private processCandle(signal: TrackedSignal, candle: StoredCandle): { changed: boolean; closed: boolean } {
+    const config = signal.executionConfig ?? this.config;
     if (signal.status === 'WAITING_ENTRY') {
-      if (candle.timestamp - signal.signalTimestamp >= this.config.entryExpiryMs) {
+      if (candle.timestamp - signal.signalTimestamp >= config.entryExpiryMs) {
         this.close(signal, 'EXPIRED', candle.timestamp, 'Entry zone was not triggered before the configured entry window expired.');
         return { changed: true, closed: true };
       }
 
-      if (!touchesZoneWithSpread(candle, signal.zoneLow, signal.zoneHigh, signal.direction, signal.symbol)) {
+      const range = signal.plannedEntryRange;
+      if (signal.executionPolicyId?.includes('plan-v1.2') &&
+          (signal.direction === 'long' ? candle.close < signal.zoneLow : candle.close > signal.zoneHigh)) {
+        this.close(signal, 'CANCELLED', candle.timestamp, 'Completed M15 close invalidated the original POI before paper entry.');
+        return { changed: true, closed: true };
+      }
+      const entryLow = range?.low ?? signal.zoneLow;
+      const entryHigh = range?.high ?? signal.zoneHigh;
+      if (!touchesZoneWithSpread(candle, entryLow, entryHigh, signal.direction, signal.symbol)) {
         return { changed: false, closed: false };
       }
 
@@ -372,28 +676,66 @@ export class PaperOutcomeTracker {
         return { changed: true, closed: true };
       }
 
-      // Alt Zaman Dilimi Reaksiyon Şartı: Fitil veya absorpsiyon tepkisi olmadan kör limit emir tetiklenmez
-      const hasReaction = evaluateEntryCandleReaction(signal.direction, candle, signal.zoneLow, signal.zoneHigh);
-      if (!hasReaction) {
-        const breached = signal.direction === 'long' ? candle.close < signal.zoneLow : candle.close > signal.zoneHigh;
-        if (breached) {
-          this.close(signal, 'CANCELLED', candle.timestamp, 'Entry candle breached zone without rejection wick or absorption reaction.');
+      // Check for 1M CHoCH + Breaker Block Entry if 1M candles are available
+      const candles1m = this.candleStore.getCandles(signal.symbol as any, '1m');
+      let entryPrice: number;
+      let stopLoss: number;
+      let entryTimestamp = candle.timestamp;
+
+      if (candles1m && candles1m.length > 0) {
+        const breakerEval = evaluate1mChOChBreakerEntry(signal, candle, candles1m);
+        if (breakerEval.status === 'CANCELLED') {
+          this.close(signal, 'CANCELLED', candle.timestamp, breakerEval.reason ?? '1M confirmation failed.');
           return { changed: true, closed: true };
         }
-        return { changed: false, closed: false };
-      }
+        if (breakerEval.status !== 'FILLED' || breakerEval.entryPrice === undefined || breakerEval.stopLoss === undefined) {
+          // Do not place blind limit entry on the box! Wait for 1M CHoCH and Breaker Block retest.
+          return { changed: false, closed: false };
+        }
+        entryPrice = breakerEval.entryPrice;
+        stopLoss = breakerEval.stopLoss;
+        entryTimestamp = breakerEval.entryTimestamp ?? candle.timestamp;
+      } else {
+        // Fallback for environments / unit tests without 1M candle files
+        const hasReaction = evaluateEntryCandleReaction(signal.direction, candle, signal.zoneLow, signal.zoneHigh);
+        if (!hasReaction) {
+          const breached = signal.direction === 'long' ? candle.close < signal.zoneLow : candle.close > signal.zoneHigh;
+          if (breached) {
+            this.close(signal, 'CANCELLED', candle.timestamp, 'Entry candle breached zone without rejection wick or absorption reaction.');
+            return { changed: true, closed: true };
+          }
+          return { changed: false, closed: false };
+        }
 
-      const entryPrice = resolveEntryPrice(signal.direction, signal.zoneLow, signal.zoneHigh, candle.open, signal.poiType);
-      const buffer = calculateAssetCalibratedStopBuffer(signal.symbol, signal.zoneLow, signal.zoneHigh);
-      const stopLoss = signal.direction === 'long' ? signal.zoneLow - buffer : signal.zoneHigh + buffer;
+        entryPrice = resolveEntryPrice(signal.direction, entryLow, entryHigh, candle.open, signal.poiType);
+        // A touch of part of the box is not proof that the selected paper entry traded.
+        if (range && (entryPrice < candle.low || entryPrice > candle.high)) return { changed: false, closed: false };
+        const buffer = calculateAssetCalibratedStopBuffer(signal.symbol, signal.zoneLow, signal.zoneHigh);
+        stopLoss = signal.plannedStopLoss ?? (signal.direction === 'long' ? signal.zoneLow - buffer : signal.zoneHigh + buffer);
+      }
+      if (signal.direction === 'long' ? stopLoss >= entryPrice : stopLoss <= entryPrice) {
+        this.close(signal, 'CANCELLED', candle.timestamp, 'Planned stop is no longer on the risk side of the simulated entry.');
+        return { changed: true, closed: true };
+      }
       const rawRiskDistance = Math.abs(entryPrice - stopLoss);
-      // Ensure risk distance has a safe floor based on pip buffer to prevent microscopic stops from triggering instant whipsaw conflicts
-      const riskDistance = Math.max(rawRiskDistance, buffer * 1.5);
+      // R must use the actual distance to the structural stop.
+      const riskDistance = rawRiskDistance;
 
       if (!Number.isFinite(riskDistance) || riskDistance <= 0) {
         this.close(signal, 'UNKNOWN', candle.timestamp, 'Invalid synthetic risk distance prevented deterministic outcome calculation.');
         return { changed: true, closed: true };
       }
+      const initialCosts = estimateDynamicTransactionCost({
+        symbol: signal.symbol, riskDistance, entryPrice,
+        vixLevel: signal.macroSnapshot?.vixLevel,
+        newsFreezeActive: signal.macroSnapshot?.newsFreezeActive,
+        minutesToNewsEvent: signal.macroSnapshot?.minutesToNewsEvent,
+      });
+      const entryCostDistance = Math.max(range?.nominalCostDistance ?? 0,
+        initialCosts.spreadDistance + initialCosts.slippageDistance + initialCosts.commissionDistance);
+      if (range && (signal.direction === 'long' ? range.targetPrice - entryPrice : entryPrice - range.targetPrice)
+          - entryCostDistance < range.minimumNetRR * (riskDistance + entryCostDistance))
+        return { changed: false, closed: false };
 
       const targetSelection = selectPaperTarget({
         entryPrice,
@@ -404,7 +746,13 @@ export class PaperOutcomeTracker {
         opposingObstacle: signal.opposingObstacle,
       });
 
-      const targetR = Math.max(2.0, Math.min(5.0, targetSelection.targetR));
+      const targetR = signal.plannedTakeProfit !== undefined
+        ? (signal.direction === 'long' ? signal.plannedTakeProfit - entryPrice : entryPrice - signal.plannedTakeProfit) / riskDistance
+        : Math.max(2.0, Math.min(5.0, targetSelection.targetR));
+      if (!Number.isFinite(targetR) || targetR <= 0) {
+        this.close(signal, 'CANCELLED', candle.timestamp, 'Planned target is no longer on the reward side of the simulated entry.');
+        return { changed: true, closed: true };
+      }
       const takeProfit = signal.direction === 'long'
         ? entryPrice + riskDistance * targetR
         : entryPrice - riskDistance * targetR;
@@ -414,21 +762,15 @@ export class PaperOutcomeTracker {
       signal.takeProfit = takeProfit;
       signal.riskDistance = riskDistance;
       signal.targetR = targetR;
-      signal.entryTriggeredAt = candle.timestamp;
+      signal.entryTriggeredAt = entryTimestamp;
       signal.status = 'OPEN';
-
-      const initialCosts = estimateDynamicTransactionCost({
-        symbol: signal.symbol,
-        riskDistance,
-        entryPrice,
-        vixLevel: signal.macroSnapshot?.vixLevel,
-        newsFreezeActive: signal.macroSnapshot?.newsFreezeActive,
-        minutesToNewsEvent: signal.macroSnapshot?.minutesToNewsEvent,
-      });
+      recordSignalFlowEvent('PAPER_ENTERED', { signalId: signal.signalId, symbol: signal.symbol,
+        entryTimestamp, entryPrice, stopLoss, takeProfit, riskDistance,
+        executionPolicyId: signal.executionPolicyId });
 
       void this.signalLedger.recordEntry(signal.signalId, {
         executionSource: 'PAPER',
-        entryTimestamp: candle.timestamp,
+        entryTimestamp,
         entryPrice,
         brokerOrderId: null,
         positionId: null,
@@ -437,7 +779,7 @@ export class PaperOutcomeTracker {
         console.warn(`[PaperOutcomeTracker] Ledger recordEntry failed for ${signal.signalId}:`, err);
       });
 
-      const exit = evaluateOpenCandle(signal, candle, true, this.config);
+      const exit = evaluateOpenCandle(signal, candle, true, config);
       if (exit) {
         this.close(signal, exit.type, candle.timestamp, exit.reason);
         return { changed: true, closed: true };
@@ -455,33 +797,59 @@ export class PaperOutcomeTracker {
     const rawAdverse = signal.direction === 'long'
       ? Math.max(0, signal.entryPrice - candle.low)
       : Math.max(0, candle.high - signal.entryPrice);
-    // Cap MAE at 1.05R to reflect true position risk without recording post-stop external market drift
-    const cappedAdverse = Math.min(rawAdverse, signal.riskDistance * 1.05);
+    const isPartialTpActive = signal.partialTpEnabled ?? Boolean(config.enablePartialTp);
+    const partialTpTarget = config.partialTpAtR ?? 1.0;
+    const isTieredTrailing = config.enableTieredTrailing ?? true;
+    const tp2Target = config.tp2AtR ?? 2.0;
 
-    signal.maximumFavorableExcursion = Math.max(signal.maximumFavorableExcursion, favorable / signal.riskDistance);
-    signal.maximumAdverseExcursion = Math.max(signal.maximumAdverseExcursion, cappedAdverse / signal.riskDistance);
+    let activeStop: number;
+    if (signal.trailingArmed && signal.trailingStopR !== undefined) {
+      activeStop = signal.direction === 'long'
+        ? signal.entryPrice + signal.riskDistance * signal.trailingStopR
+        : signal.entryPrice - signal.riskDistance * signal.trailingStopR;
+    } else if (signal.beArmed) {
+      activeStop = signal.entryPrice;
+    } else {
+      activeStop = signal.stopLoss;
+    }
 
-    const isPartialTpActive = Boolean(this.config.enablePartialTp || signal.isShadowCounterfactual);
-    const partialTpTarget = this.config.partialTpAtR ?? 1.2;
-    if (isPartialTpActive && !signal.partialTpTaken && favorable >= signal.riskDistance * partialTpTarget) {
+    const stoppedInCandle = signal.direction === 'long' ? candle.low <= activeStop : candle.high >= activeStop;
+    // Stop-bar favorable extremes may occur after the position was closed.
+    if (!stoppedInCandle) signal.maximumFavorableExcursion = Math.max(signal.maximumFavorableExcursion, favorable / signal.riskDistance);
+    signal.maximumAdverseExcursion = Math.max(signal.maximumAdverseExcursion, Math.min(rawAdverse / signal.riskDistance, 1));
+    const favorableR = favorable / signal.riskDistance;
+
+    if (isPartialTpActive && !stoppedInCandle && !signal.partialTpTaken && favorableR >= partialTpTarget) {
       signal.partialTpTaken = true;
     }
 
     // Evaluate exit on candle first to prevent same-candle whipsaw from being marked as BE when hitting SL on the very same candle
-    const exit = evaluateOpenCandle(signal, candle, false, this.config);
+    const exit = evaluateOpenCandle(signal, candle, false, config);
     if (exit) {
       this.close(signal, exit.type, candle.timestamp, exit.reason);
       return { changed: true, closed: true };
     }
 
     // Arm BE only if the candle closed or progressed favorably without hitting SL first
-    if (!signal.beArmed && favorable >= signal.riskDistance * this.config.breakEvenAtR) {
+    if (!signal.beArmed && favorableR >= (config.breakEvenAtR - 1e-6)) {
       signal.beArmed = true;
+      signal.partialTpTaken = true;
     }
 
-    const maxHoldMs = this.config.maxHoldBars * 15 * 60 * 1000;
+    // Arm Trailing Stop after reaching 2.0R (TP2)
+    if (isTieredTrailing && favorableR >= (tp2Target - 1e-6)) {
+      signal.tp2Taken = true;
+      signal.trailingArmed = true;
+      const currentTrailingStopR = Math.max(1.5, favorableR - 0.5);
+      signal.trailingStopR = Math.max(signal.trailingStopR ?? 1.5, currentTrailingStopR);
+    } else if (signal.trailingArmed) {
+      const currentTrailingStopR = favorableR - 0.5;
+      signal.trailingStopR = Math.max(signal.trailingStopR ?? 1.5, currentTrailingStopR);
+    }
+
+    const maxHoldMs = config.maxHoldBars * 15 * 60 * 1000;
     if (signal.entryTriggeredAt !== null && candle.timestamp - signal.entryTriggeredAt >= maxHoldMs) {
-      this.close(signal, 'EXPIRED', candle.timestamp, 'Maximum configured holding period elapsed before TP, SL or BE.');
+      this.close(signal, 'EXPIRED', candle.timestamp, 'Maximum configured holding period elapsed; outcome unresolved without an observed exit.');
       return { changed: true, closed: true };
     }
 
@@ -489,6 +857,7 @@ export class PaperOutcomeTracker {
   }
 
   private close(signal: TrackedSignal, outcome: PaperOutcomeType, timestamp: number, reason: string): void {
+    const config = signal.executionConfig ?? this.config;
     signal.status = 'CLOSED';
     signal.outcome = outcome;
     signal.exitTimestamp = timestamp;
@@ -496,22 +865,30 @@ export class PaperOutcomeTracker {
 
     const isFilledTrade = signal.entryTriggeredAt !== null;
     const exitPrice = resolveSyntheticExitPrice(signal, outcome);
-    const targetMultiplier = signal.targetR ?? this.config.riskReward;
-    const isPartialTpActive = Boolean(this.config.enablePartialTp || signal.isShadowCounterfactual);
-    const partialRatio = this.config.partialTpRatio ?? 0.5;
-    const partialR = this.config.partialTpAtR ?? 1.2;
+    const targetMultiplier = signal.targetR ?? config.riskReward;
+    const isPartialTpActive = signal.partialTpEnabled ?? Boolean(config.enablePartialTp);
+    const partialRatio = config.partialTpRatio ?? 0.5;
+    const partialR = config.partialTpAtR ?? 1.2;
 
-    // Realized R with Partial TP (TP1) support:
+    // Realized R with Tiered TP + Trailing Stop and Partial TP support:
     let rrAchieved: number | null = null;
     if (isFilledTrade) {
       if (outcome === 'TP') {
-        rrAchieved = (isPartialTpActive && signal.partialTpTaken)
-          ? Number((partialRatio * partialR + (1 - partialRatio) * targetMultiplier).toFixed(2))
-          : targetMultiplier;
+        if (signal.trailingArmed && signal.trailingStopR !== undefined) {
+          // Tiered TP: 50% at 1.0R (+0.50R) + 25% at 2.0R (+0.50R) + 25% at trailing stop
+          rrAchieved = Number((0.50 * 1.0 + 0.25 * 2.0 + 0.25 * signal.trailingStopR).toFixed(2));
+        } else if (isPartialTpActive && signal.partialTpTaken) {
+          rrAchieved = Number((partialRatio * partialR + (1 - partialRatio) * targetMultiplier).toFixed(2));
+        } else {
+          rrAchieved = targetMultiplier;
+        }
       } else if (outcome === 'BE') {
-        rrAchieved = (isPartialTpActive && signal.partialTpTaken)
-          ? Number((partialRatio * partialR).toFixed(2))
-          : 0;
+        if (isPartialTpActive && signal.partialTpTaken) {
+          // 50% profit booked at 1.0R (+0.50R), remaining 50% closed at BE (0.0R) -> +0.50R net realized
+          rrAchieved = Number((partialRatio * partialR).toFixed(2));
+        } else {
+          rrAchieved = 0;
+        }
       } else if (outcome === 'SL') {
         rrAchieved = (isPartialTpActive && signal.partialTpTaken)
           ? Number((partialRatio * partialR - (1 - partialRatio) * 1.0).toFixed(2))
@@ -568,7 +945,7 @@ export class PaperOutcomeTracker {
       void this.signalLedger.recordExit(signal.signalId, {
         executionSource: 'PAPER',
         exitTimestamp: timestamp,
-        exitPrice: exitPrice ?? (signal.entryPrice ?? 0),
+        exitPrice,
         outcome: exitOutcome,
         realizedR: rrAchieved,
         holdingTimeMs,
@@ -585,7 +962,7 @@ export class PaperOutcomeTracker {
     // 2. Append enriched Macro Outcome Evidence Record (Schema v2)
     const executionSource: 'TEST' | 'PAPER' | 'LIVE' = process.env.NODE_ENV === 'test'
       ? 'TEST'
-      : (process.env.EXECUTION_SOURCE === 'LIVE' ? 'LIVE' : 'PAPER');
+      : 'PAPER';
 
     const macroOutcomeRecord: MacroOutcomeEvidenceRecord = {
       schemaVersion: 2,
@@ -613,28 +990,35 @@ export class PaperOutcomeTracker {
 
       executionSource,
       entryConfirmed: isFilledTrade,
-      fillModel: 'STRICT_BID_ASK',
+      fillModel: 'CONSERVATIVE_SL_FIRST',
       spreadCostR: dynamicCosts.spreadCostR,
       slippageCostR: dynamicCosts.slippageCostR,
       commissionCostR: dynamicCosts.commissionCostR,
       totalCostR: dynamicCosts.totalCostR,
       netRealizedR,
       assetClass: detectAssetClass(signal.symbol),
-      exAnteForecastHorizon: signal.exAnteForecastHorizon ?? 'SCALP_INTRADAY',
+      exAnteForecastHorizon: signal.exAnteForecastHorizon ?? 'UNKNOWN',
       realizedHoldingDuration,
       macroGatingCohort: signal.macroGatingCohort ?? 'SMC_ONLY',
       macroDecisionAtSignal: signal.macroDecisionAtSignal ?? 'PROCEED',
 
       signalGeneratedAt: signal.signalGeneratedAt ?? new Date(signal.signalTimestamp).toISOString(),
-      candleClosedAt: new Date(signal.signalTimestamp).toISOString(),
+      candleClosedAt: signal.candleClosedAt ?? new Date(signal.signalTimestamp + 15 * 60000).toISOString(),
       entryTriggeredAt: signal.entryTriggeredAt ? new Date(signal.entryTriggeredAt).toISOString() : null,
       exitOccurredAt: new Date(timestamp).toISOString(),
       recordedAt: new Date().toISOString(),
-      pipelineLatencyMs: 0,
-      decisionEngineVersion: 'v2.1.0',
+      pipelineLatencyMs: signal.signalGeneratedAt && signal.candleClosedAt
+        ? Math.max(0, Date.parse(signal.signalGeneratedAt) - Date.parse(signal.candleClosedAt)) : null,
+      decisionEngineVersion: 'paper-measurement-v3',
       ambiguousIntracandleConflict: signal.ambiguousIntracandleConflict,
+      measurementVersion: signal.executionPolicyId ? 3 : 2,
+      executionPolicyId: signal.executionPolicyId,
+      plannedHoldingTimeMs: signal.plannedHoldingTimeMs,
+      costModel: 'ESTIMATED',
+      evidenceScope: 'SMC_PAPER_WITH_ECONOMIC_MACRO',
     };
 
+    recordSignalFlowEvent('PAPER_CLOSED', macroOutcomeRecord);
     void this.macroOutcomeStore.appendRecord(macroOutcomeRecord).catch(error => {
       console.warn(`[PaperOutcomeTracker] Macro outcome evidence write failed for ${signal.signalId}:`, error);
     });
@@ -675,16 +1059,7 @@ export class PaperOutcomeTracker {
   }
 
   private persist(): void {
-    const dir = path.dirname(this.statePath);
-    fs.mkdirSync(dir, { recursive: true });
-    const temp = `${this.statePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify(this.state, null, 2), 'utf8');
-    try {
-      fs.renameSync(temp, this.statePath);
-    } catch {
-      fs.copyFileSync(temp, this.statePath);
-      try { fs.unlinkSync(temp); } catch {}
-    }
+    atomicWriteFileSync(this.statePath, JSON.stringify(this.state, null, 2), 'utf8');
   }
 }
 
@@ -710,10 +1085,17 @@ function resolveEntryPrice(
 }
 
 function resolveSyntheticExitPrice(signal: TrackedSignal, outcome: PaperOutcomeType): number | null {
-  if (outcome === 'TP') return signal.takeProfit;
+  if (outcome === 'TP') {
+    if (signal.trailingArmed && signal.trailingStopR !== undefined && signal.riskDistance !== null && signal.entryPrice !== null) {
+      return signal.direction === 'long'
+        ? signal.entryPrice + signal.riskDistance * signal.trailingStopR
+        : signal.entryPrice - signal.riskDistance * signal.trailingStopR;
+    }
+    return signal.takeProfit;
+  }
   if (outcome === 'SL') return signal.stopLoss;
   if (outcome === 'BE') return signal.entryPrice;
-  return signal.entryPrice;
+  return null;
 }
 
 function evaluateOpenCandle(
@@ -722,23 +1104,56 @@ function evaluateOpenCandle(
   entryCandle: boolean,
   config: PaperOutcomeTrackerConfig,
 ): { type: PaperOutcomeType; reason: string; ambiguousConflict?: boolean } | null {
-  if (signal.entryPrice === null || signal.stopLoss === null || signal.takeProfit === null) return null;
+  if (signal.entryPrice === null || signal.stopLoss === null || signal.takeProfit === null || signal.riskDistance === null) return null;
 
+  let activeStop: number;
+  if (signal.trailingArmed && signal.trailingStopR !== undefined) {
+    activeStop = signal.direction === 'long'
+      ? signal.entryPrice + signal.riskDistance * signal.trailingStopR
+      : signal.entryPrice - signal.riskDistance * signal.trailingStopR;
+  } else if (signal.beArmed) {
+    activeStop = signal.entryPrice;
+  } else {
+    activeStop = signal.stopLoss;
+  }
+
+  const hitsStop = signal.direction === 'long' ? candle.low <= activeStop : candle.high >= activeStop;
   const hitsTP = signal.direction === 'long' ? candle.high >= signal.takeProfit : candle.low <= signal.takeProfit;
-  const hitsSL = signal.direction === 'long' ? candle.low <= signal.stopLoss : candle.high >= signal.stopLoss;
-  const hitsBE = signal.beArmed && (signal.direction === 'long' ? candle.low <= signal.entryPrice : candle.high >= signal.entryPrice);
 
-  if (hitsTP && hitsSL) {
-    // Institutional conservative execution rule: SL assumed hit first during high-volatility intra-candle whipsaw
+  if (hitsTP && hitsStop) {
+    // Institutional conservative execution rule: SL / Stop assumed hit first during high-volatility intra-candle whipsaw
     signal.ambiguousIntracandleConflict = true;
     return {
-      type: signal.beArmed ? 'BE' : 'SL',
-      reason: 'Intra-candle conflict: TP and SL both within candle range. Applied conservative worst-case stop execution.',
+      type: signal.trailingArmed ? 'TP' : (signal.beArmed ? 'BE' : 'SL'),
+      reason: 'Intra-candle conflict: TP and Stop both within candle range. Applied conservative worst-case stop execution.',
       ambiguousConflict: true,
     };
   }
-  if (hitsTP) return { type: 'TP', reason: `Synthetic take-profit reached at ${signal.targetR ?? config.riskReward}R (Liquidity Target).` };
-  if (hitsSL) return { type: signal.beArmed ? 'BE' : 'SL', reason: signal.beArmed ? 'Break-even stop was hit after the BE threshold was armed.' : 'Synthetic stop-loss reached before break-even activation.' };
-  if (hitsBE && !entryCandle) return { type: 'BE', reason: 'Break-even threshold was armed and price returned to the synthetic entry.' };
+
+  if (hitsStop) {
+    if (signal.trailingArmed) {
+      return {
+        type: 'TP',
+        reason: `Trailing stop hit at +${signal.trailingStopR?.toFixed(2)}R after reaching 2.0R.`,
+      };
+    }
+    if (signal.beArmed) {
+      return {
+        type: 'BE',
+        reason: 'Break-even stop was hit after 1.0R was reached.',
+      };
+    }
+    return {
+      type: 'SL',
+      reason: 'Synthetic stop-loss reached before break-even activation.',
+    };
+  }
+
+  const isTieredTrailing = config.enableTieredTrailing ?? true;
+  // If not using tiered trailing, take standard target profit
+  if (!isTieredTrailing && hitsTP && !entryCandle) {
+    return { type: 'TP', reason: `Synthetic take-profit reached at ${signal.targetR ?? config.riskReward}R (Liquidity Target).` };
+  }
+
   return null;
 }

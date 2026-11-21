@@ -6,6 +6,14 @@ import { runPipeline, validateCandleData } from '../server/pipeline';
 import { Candle, SwingPoint } from '../src/types';
 import * as scorerModule from '../src/displacementQualityScorer';
 
+function applyRetestFollowThrough(candles: Candle[]): void {
+  // Keep bars after the breakout above FVG [115, 150] while pulling back into it without invalidating 115.
+  candles[21] = { ...candles[21], open: 220, high: 220, low: 195, close: 200 };
+  candles[22] = { ...candles[22], open: 200, high: 200, low: 175, close: 180 };
+  candles[23] = { ...candles[23], open: 180, high: 180, low: 155, close: 160 };
+  candles[24] = { ...candles[24], open: 160, high: 165, low: 138, close: 145 };
+}
+
 describe('Pipeline Orchestrator', () => {
   const testDir = path.join(__dirname, 'temp_pipeline_test');
   let candleStore: CandleStore;
@@ -104,6 +112,7 @@ describe('Pipeline Orchestrator', () => {
     candles[20].close = 220; // breakout of High 2 (200)
     candles[20].high = 220;
     candles[20].low = 180;
+    applyRetestFollowThrough(candles);
 
     // Populate candleStore
     candles.forEach(c => {
@@ -178,6 +187,7 @@ describe('Pipeline Orchestrator', () => {
     candles[20].close = 220;
     candles[20].high = 220;
     candles[20].low = 180;
+    applyRetestFollowThrough(candles);
 
     candles.forEach(c => {
       candleStore.appendCandle('EURUSD', '4h', c);
@@ -207,6 +217,7 @@ describe('Pipeline Orchestrator', () => {
     candles[18].open = 120; candles[18].close = 150; candles[18].high = 150; candles[18].low = 120;
     candles[19].open = 150; candles[19].close = 180; candles[19].high = 180; candles[19].low = 150;
     candles[20].open = 180; candles[20].close = 220; candles[20].high = 220; candles[20].low = 180;
+    applyRetestFollowThrough(candles);
 
     candles.forEach(c => {
       candleStore.appendCandle('EURUSD', '4h', c);
@@ -247,6 +258,7 @@ describe('Pipeline Orchestrator', () => {
     candles[18].open = 120; candles[18].close = 150; candles[18].high = 150; candles[18].low = 120;
     candles[19].open = 150; candles[19].close = 180; candles[19].high = 180; candles[19].low = 150;
     candles[20].open = 180; candles[20].close = 220; candles[20].high = 220; candles[20].low = 180;
+    applyRetestFollowThrough(candles);
 
     candles.forEach(c => {
       candleStore.appendCandle('GBPUSD', '4h', c);

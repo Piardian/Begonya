@@ -43,10 +43,10 @@ export class ActivePoiWatchlist {
   private loaded = false;
 
   /**
-   * Intraday / Swing POI Watchlist TTL (24 Hours).
-   * After 24 hours of market time without retest, altcoin intraday momentum context has shifted.
+   * Intraday / Swing POI Watchlist TTL (72 Hours).
+   * After 72 hours of market time without retest, setup is considered expired.
    */
-  public static readonly DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
+  public static readonly DEFAULT_TTL_MS = 72 * 60 * 60 * 1000;
 
   constructor(dataDir = 'data') {
     this.dataDir = dataDir;

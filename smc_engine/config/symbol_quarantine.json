@@ -1,0 +1,54 @@
+{
+  "generatedAt": "2026-11-19T22:28:45.877Z",
+  "source": "evidence\\research\\shadow_completed_outcomes.jsonl",
+  "rule": {
+    "minResolved": 40,
+    "minConfirmed": 15,
+    "maxConfirmedExpectancy2R": -0.1,
+    "note": "Shadow simulation; descriptive evidence only. Re-run periodically; delete a symbol entry to release it."
+  },
+  "symbols": [
+    {
+      "symbol": "GALAUSD",
+      "resolved": 58,
+      "confirmed": 24,
+      "confirmedExpectancy2R": -1
+    },
+    {
+      "symbol": "APTUSD",
+      "resolved": 269,
+      "confirmed": 155,
+      "confirmedExpectancy2R": -0.71
+    },
+    {
+      "symbol": "PENGUUSD",
+      "resolved": 124,
+      "confirmed": 47,
+      "confirmedExpectancy2R": -0.298
+    },
+    {
+      "symbol": "SANDUSD",
+      "resolved": 308,
+      "confirmed": 81,
+      "confirmedExpectancy2R": -0.296
+    },
+    {
+      "symbol": "CHZUSD",
+      "resolved": 140,
+      "confirmed": 55,
+      "confirmedExpectancy2R": -0.236
+    },
+    {
+      "symbol": "EURGBP",
+      "resolved": 186,
+      "confirmed": 75,
+      "confirmedExpectancy2R": -0.2
+    },
+    {
+      "symbol": "NAS100",
+      "resolved": 90,
+      "confirmed": 26,
+      "confirmedExpectancy2R": -0.192
+    }
+  ]
+}

@@ -175,6 +175,11 @@ export function isCryptoSymbol(symbol?: string): boolean {
   return detectAssetClass(s) === 'CRYPTO';
 }
 
+export function isAsianSessionShieldActive(now: Date = new Date()): boolean {
+  const parts = zonedParts(now, 'Europe/Istanbul');
+  return parts.hour >= 0 && parts.hour < 9;
+}
+
 export function evaluateKillzoneFilter(
   nowOrSymbol?: Date | string,
   maybeSymbol?: string
@@ -187,6 +192,18 @@ export function evaluateKillzoneFilter(
     symbol = maybeSymbol;
   } else if (typeof nowOrSymbol === 'string') {
     symbol = nowOrSymbol;
+  }
+
+  // Asya Seansı Kalkanı (00:00 - 09:00 TSİ Gece/Düşük Likidite Koruması)
+  if (process.env.ENABLE_ASIAN_SESSION_SHIELD === 'true') {
+    if (isAsianSessionShieldActive(now)) {
+      return {
+        active: false,
+        reason: 'asian_session_shield_00_to_09_tsi',
+        profile: 'PRODUCTION',
+        filter: 'ACTIVE',
+      };
+    }
   }
 
   // Kripto Varlıklar (BTCUSD, ETHUSD, SOLUSD, LTCUSD) 7/24 Kesintisiz Açıktır
@@ -247,17 +264,26 @@ export function evaluateHardMarketWindow(now: Date = new Date(), symbol?: string
     return { active: false, reason: 'monday_before_london_open' };
   }
 
+  if (symbol && symbol.toUpperCase() === 'NAS100') {
+    const nyMinutes = newYork.hour * 60 + newYork.minute;
+    if (nyMinutes < 9 * 60 + 40 || nyMinutes > 16 * 60 + 20) {
+      return { active: false, reason: 'us_equity_market_closed' };
+    }
+  }
+
   return { active: true, reason: 'market_window_open' };
 }
 
-function zonedParts(now: Date, timeZone: string): { weekday: string; hour: number } {
+function zonedParts(now: Date, timeZone: string): { weekday: string; hour: number; minute: number } {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
     weekday: 'short',
     hour: 'numeric',
+    minute: 'numeric',
     hour12: false,
   }).formatToParts(now);
   const weekday = parts.find((part) => part.type === 'weekday')?.value ?? '';
   const parsedHour = Number(parts.find((part) => part.type === 'hour')?.value ?? 0);
-  return { weekday, hour: parsedHour === 24 ? 0 : parsedHour };
+  const minute = Number(parts.find((part) => part.type === 'minute')?.value ?? 0);
+  return { weekday, hour: parsedHour === 24 ? 0 : parsedHour, minute };
 }

@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { execSync } from 'child_process';
 import puppeteer = require('puppeteer');
 import { StoredCandle, Timeframe } from './candleStore';
 import { NotificationCandidate } from './pipeline';
@@ -16,6 +17,50 @@ export interface CapturedChart {
   smartScreenshotPlan?: SmartScreenshotPlan;
 }
 
+export const CHROMIUM_LAUNCH_ARGS = [
+  '--no-sandbox',
+  '--disable-setuid-sandbox',
+  '--disable-dev-shm-usage',
+  '--disable-extensions',
+  '--no-first-run',
+  '--no-default-browser-check',
+];
+
+export async function launchChartBrowser(): Promise<puppeteer.Browser> {
+  return puppeteer.launch({
+    headless: true,
+    args: CHROMIUM_LAUNCH_ARGS,
+  });
+}
+
+export async function closeBrowserSafely(browser: puppeteer.Browser): Promise<void> {
+  const child = browser.process();
+  const pid = child?.pid;
+  try {
+    const closePromise = browser.close().catch(() => {});
+    let timer: NodeJS.Timeout | null = null;
+    const timeoutPromise = new Promise<void>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Browser close timeout')), 4000);
+    });
+    await Promise.race([closePromise, timeoutPromise]);
+    if (timer) clearTimeout(timer);
+  } catch (err) {
+    console.warn('[tvChartCapture] browser.close() timed out or failed, forcing process tree kill:', err);
+  } finally {
+    if (pid) {
+      try {
+        if (process.platform === 'win32') {
+          execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore' });
+        } else {
+          child.kill('SIGKILL');
+        }
+      } catch {
+        // Already closed normally
+      }
+    }
+  }
+}
+
 export type MultiTimeframeCandles = Partial<Record<Timeframe, StoredCandle[]>>;
 
 export async function captureMultiTimeframeCharts(
@@ -28,37 +73,43 @@ export async function captureMultiTimeframeCharts(
   timeframes: readonly Timeframe[] = ['4h', '1h', '15m']
 ): Promise<Array<{ timeframe: Timeframe; chart: CapturedChart; candidate: NotificationCandidate }>> {
   const result: Array<{ timeframe: Timeframe; chart: CapturedChart; candidate: NotificationCandidate }> = [];
-  for (const timeframe of timeframes) {
-    const candles = candlesByTimeframe[timeframe];
-    if (!candles?.length) continue;
-    const mappedCandidate = mapCandidateToTimeframe(candidate, candles);
-    const chart = await captureLightweightChartWithMetadata(
-      candles,
-      mappedCandidate,
-      timeframe,
-      width,
-      height,
-      visibleBars,
-      deviceScaleFactor
-    );
-    recordRuntimeTrace({
-      signalId: mappedCandidate.signalId ?? mappedCandidate.uniqueKey,
-      file: 'server/tvChartCapture.ts',
-      functionName: 'captureMultiTimeframeCharts',
-      timestamp: new Date().toISOString(),
-      input: {
+  const browser = await launchChartBrowser();
+  try {
+    for (const timeframe of timeframes) {
+      const candles = candlesByTimeframe[timeframe];
+      if (!candles?.length) continue;
+      const mappedCandidate = mapCandidateToTimeframe(candidate, candles);
+      const chart = await captureLightweightChartWithMetadata(
+        candles,
+        mappedCandidate,
         timeframe,
         width,
         height,
         visibleBars,
         deviceScaleFactor,
-      },
-      output: {
-        hasScreenshot: true,
-        chartTimeframe: chart.metadata.timeframe,
-      },
-    });
-    result.push({ timeframe, chart, candidate: mappedCandidate });
+        browser
+      );
+      recordRuntimeTrace({
+        signalId: mappedCandidate.signalId ?? mappedCandidate.uniqueKey,
+        file: 'server/tvChartCapture.ts',
+        functionName: 'captureMultiTimeframeCharts',
+        timestamp: new Date().toISOString(),
+        input: {
+          timeframe,
+          width,
+          height,
+          visibleBars,
+          deviceScaleFactor,
+        },
+        output: {
+          hasScreenshot: true,
+          chartTimeframe: chart.metadata.timeframe,
+        },
+      });
+      result.push({ timeframe, chart, candidate: mappedCandidate });
+    }
+  } finally {
+    await closeBrowserSafely(browser);
   }
   return result;
 }
@@ -80,6 +131,19 @@ function mapCandidateToTimeframe(candidate: NotificationCandidate, candles: Stor
   return { ...candidate, poi, currentPrice: candidate.currentPrice ?? candles[candles.length - 1].close } as NotificationCandidate;
 }
 
+function resolveAssetPath(relativePath: string): string {
+  const candidates = [
+    path.join(process.cwd(), relativePath),
+    path.resolve(__dirname, '..', '..', relativePath),
+    path.resolve(__dirname, '..', relativePath),
+    path.resolve(__dirname, relativePath),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return candidates[0];
+}
+
 export async function captureLightweightChartWithMetadata(
   candles: StoredCandle[],
   candidate: NotificationCandidate,
@@ -87,13 +151,13 @@ export async function captureLightweightChartWithMetadata(
   width = 1000,
   height = 600,
   visibleBars = 100,
-  deviceScaleFactor = 1
+  deviceScaleFactor = 1,
+  existingBrowser?: puppeteer.Browser
 ): Promise<CapturedChart> {
-  const template = fs.readFileSync(path.join(process.cwd(), 'server', 'tvChartTemplate.html'), 'utf8');
-  const lightweightCharts = fs.readFileSync(
-    path.join(process.cwd(), 'node_modules', 'lightweight-charts', 'dist', 'lightweight-charts.standalone.production.js'),
-    'utf8'
-  );
+  const templatePath = resolveAssetPath(path.join('server', 'tvChartTemplate.html'));
+  const lightweightChartsPath = resolveAssetPath(path.join('node_modules', 'lightweight-charts', 'dist', 'lightweight-charts.standalone.production.js'));
+  const template = fs.readFileSync(templatePath, 'utf8');
+  const lightweightCharts = fs.readFileSync(lightweightChartsPath, 'utf8');
   const initialPlan = createSmartScreenshotPlan(candles, candidate, timeframe, visibleBars);
   const overlayPreview = buildOverlayInput(candles, candidate, width, height, timeframe, { visibleRange: initialPlan.visibleRange });
   const presentationAssessment = assessPresentationV1(overlayPreview ? {
@@ -159,26 +223,38 @@ export async function captureLightweightChartWithMetadata(
   html = html.replace('window.chartData = null;', `window.chartData = ${JSON.stringify(chartData)};`);
   html = html.replace('window.ENABLE_TV_PRIMITIVES = window.ENABLE_TV_PRIMITIVES === true;', 'window.ENABLE_TV_PRIMITIVES = false;');
 
-  const browser = await puppeteer.launch({
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-  });
+  const browser = existingBrowser ?? await launchChartBrowser();
 
   try {
     const page = await browser.newPage();
+    let pageError: string | null = null;
+    page.on('pageerror', (err: any) => {
+      pageError = err?.message || String(err);
+      console.error('[tvChartCapture] Browser page error:', pageError);
+    });
+
     try {
       await page.setViewport({ width, height, deviceScaleFactor });
       await page.setContent(html, { waitUntil: 'load' });
-      await page.waitForFunction(() => (globalThis as any).TV_CHART_METADATA !== null, { timeout: 5000 });
-      const chart = await page.$('#chart');
-      if (!chart) throw new Error('Chart element not found');
-      // Force Chromium compositor paint pass so LightweightCharts sizes the right price scale before final metadata read
-      await chart.screenshot({ type: 'png' });
+      const chartTimeoutMs = Number(process.env.CHART_RENDER_TIMEOUT_MS ?? 30000);
+      await page.waitForFunction(
+        () => (globalThis as any).TV_CHART_METADATA !== null || (globalThis as any).TV_CHART_ERROR !== undefined,
+        { timeout: chartTimeoutMs }
+      );
+      const tvError = await page.evaluate(() => (globalThis as any).TV_CHART_ERROR);
+      if (tvError) {
+        throw new Error(`Chart browser rendering failed: ${tvError}`);
+      }
+      if (pageError) {
+        throw new Error(`Chart page error: ${pageError}`);
+      }
       await page.evaluate(() => {
         if (typeof (globalThis as any).__refreshChartMetadata === 'function') {
           (globalThis as any).__refreshChartMetadata();
         }
       });
+      const chart = await page.$('#chart');
+      if (!chart) throw new Error('Chart element not found');
       const screenshotPng = await chart.screenshot({ type: 'png' }) as Buffer;
       const metadata = await page.evaluate(() => {
         if (typeof (globalThis as any).__refreshChartMetadata === 'function') {
@@ -191,6 +267,8 @@ export async function captureLightweightChartWithMetadata(
       await page.close().catch(() => {});
     }
   } finally {
-    await browser.close().catch(() => {});
+    if (!existingBrowser) {
+      await closeBrowserSafely(browser);
+    }
   }
 }

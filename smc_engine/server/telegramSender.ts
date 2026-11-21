@@ -162,62 +162,95 @@ export async function sendTelegramPhoto(
   }
 
   const url = `https://api.telegram.org/bot${token}/sendPhoto`;
-  recordRuntimeTrace({
-    signalId: telemetry?.signalId ?? 'unknown',
-    file: 'server/telegramSender.ts',
-    functionName: 'sendTelegramPhoto',
-    timestamp: new Date().toISOString(),
-    input: {
-      imageBytes: imageBuffer.length,
-      caption: caption ?? null,
-      retryCount: telemetry?.retryCount ?? 0,
-    },
-    output: {
-      requestPrepared: true,
-      hasToken: Boolean(token),
-      hasChatId: Boolean(chatId),
-    },
-  });
+  const maxAttempts = 3;
+  const defaultDelay = process.env.NODE_ENV === 'test' ? 0 : 1500;
+  const retryDelayMs = Number(process.env.TELEGRAM_PHOTO_RETRY_DELAY_MS ?? defaultDelay);
 
-  try {
-    const formData = new FormData();
-    formData.append('chat_id', chatId);
-
-    // Convert Buffer to Blob
-    const blob = new Blob([imageBuffer], { type: 'image/png' });
-    formData.append('photo', blob, 'chart.png');
-
-    if (caption) {
-      formData.append('caption', caption);
-    }
-
-    const response = await fetch(url, {
-      method: 'POST',
-      body: formData,
-      signal: telegramTimeoutSignal(),
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    recordRuntimeTrace({
+      signalId: telemetry?.signalId ?? 'unknown',
+      file: 'server/telegramSender.ts',
+      functionName: 'sendTelegramPhoto',
+      timestamp: new Date().toISOString(),
+      input: {
+        imageBytes: imageBuffer.length,
+        caption: caption ?? null,
+        retryCount: (telemetry?.retryCount ?? 0) + (attempt - 1),
+        attempt,
+      },
+      output: {
+        requestPrepared: true,
+        hasToken: Boolean(token),
+        hasChatId: Boolean(chatId),
+      },
     });
 
-    if (!response.ok) {
-      const errText = await response.text();
-      console.error(`Telegram API sendPhoto error (status ${response.status}): ${errText}`);
-      updateTelegramHealth(false, `HTTP ${response.status}: ${errText}`);
+    try {
+      const formData = new FormData();
+      formData.append('chat_id', chatId);
+
+      // Convert Buffer to Blob
+      const blob = new Blob([imageBuffer], { type: 'image/png' });
+      formData.append('photo', blob, 'chart.png');
+
+      if (caption) {
+        formData.append('caption', caption);
+      }
+
+      const response = await fetch(url, {
+        method: 'POST',
+        body: formData,
+        signal: telegramTimeoutSignal(true),
+      });
+
+      if (!response.ok) {
+        const errText = await response.text();
+        console.error(`Telegram API sendPhoto error (attempt ${attempt}/${maxAttempts}, status ${response.status}): ${errText}`);
+        if (attempt < maxAttempts) {
+          if (retryDelayMs > 0) {
+            await new Promise(r => setTimeout(r, retryDelayMs * attempt));
+          }
+          continue;
+        }
+        updateTelegramHealth(false, `HTTP ${response.status}: ${errText}`);
+        return false;
+      }
+
+      const data: any = await response.json();
+      const success = data.ok === true;
+      if (success) {
+        updateTelegramHealth(true, null);
+        return true;
+      }
+
+      if (attempt < maxAttempts) {
+        if (retryDelayMs > 0) {
+          await new Promise(r => setTimeout(r, retryDelayMs * attempt));
+        }
+        continue;
+      }
+      updateTelegramHealth(false, 'Telegram API returned ok=false for sendPhoto');
+      return false;
+    } catch (error) {
+      console.error(`Telegram sendPhoto network error (attempt ${attempt}/${maxAttempts}):`, error);
+      if (attempt < maxAttempts) {
+        if (retryDelayMs > 0) {
+          await new Promise(r => setTimeout(r, retryDelayMs * attempt));
+        }
+        continue;
+      }
+      updateTelegramHealth(false, error instanceof Error ? error.message : String(error));
       return false;
     }
-
-    const data: any = await response.json();
-    const success = data.ok === true;
-    updateTelegramHealth(success, success ? null : 'Telegram API returned ok=false for sendPhoto');
-    return success;
-  } catch (error) {
-    console.error('Telegram sendPhoto network error:', error);
-    updateTelegramHealth(false, error instanceof Error ? error.message : String(error));
-    return false;
   }
+  return false;
 }
 
-function telegramTimeoutSignal(): AbortSignal {
-  const configured = Number(process.env.TELEGRAM_REQUEST_TIMEOUT_MS ?? 10_000);
-  const timeoutMs = Number.isFinite(configured) && configured > 0 ? configured : 10_000;
+function telegramTimeoutSignal(isPhoto = false): AbortSignal {
+  const defaultMs = isPhoto ? 60_000 : 45_000;
+  const envKey = isPhoto ? 'TELEGRAM_PHOTO_TIMEOUT_MS' : 'TELEGRAM_REQUEST_TIMEOUT_MS';
+  const configured = Number(process.env[envKey] ?? process.env.TELEGRAM_REQUEST_TIMEOUT_MS ?? defaultMs);
+  const timeoutMs = Number.isFinite(configured) && configured > 0 ? configured : defaultMs;
   return AbortSignal.timeout(timeoutMs);
 }
 

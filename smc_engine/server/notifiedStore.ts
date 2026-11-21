@@ -1,16 +1,65 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { atomicWriteFileSync, readFileWithRetrySync } from './atomicFile';
 
 export class NotifiedStore {
   private dataDir: string;
   private pending = new Set<string>();
+  private symbolCooldowns = new Map<string, number>();
 
   constructor(dataDir = 'data') {
     this.dataDir = dataDir;
   }
 
+  recordSymbolNotification(symbol: string, timestamp: number = Date.now()): void {
+    const s = symbol.toUpperCase();
+    this.symbolCooldowns.set(s, timestamp);
+    this.markAsNotified(`COOLDOWN:${s}:${timestamp}`);
+  }
+
+  isSymbolInCooldown(symbol: string, currentMarketTimeMs: number = Date.now(), cooldownMs?: number): boolean {
+    if (process.env.ENABLE_SYMBOL_COOLDOWN === 'false') return false;
+    const s = symbol.toUpperCase();
+    const configuredHours = Number(process.env.SYMBOL_COOLDOWN_HOURS ?? '3');
+    const effectiveCooldownMs = cooldownMs ?? ((Number.isFinite(configuredHours) ? configuredHours : 3) * 3600 * 1000);
+
+    let lastTime = this.symbolCooldowns.get(s);
+    if (lastTime === undefined) {
+      const prefix = `COOLDOWN:${s}:`;
+      const keys = this.readKeys();
+      for (const k of keys) {
+        if (k.startsWith(prefix)) {
+          const ts = Number(k.slice(prefix.length));
+          if (Number.isFinite(ts) && (lastTime === undefined || ts > lastTime)) {
+            lastTime = ts;
+          }
+        }
+      }
+      if (lastTime !== undefined) {
+        this.symbolCooldowns.set(s, lastTime);
+      }
+    }
+
+    if (lastTime !== undefined && (currentMarketTimeMs - lastTime) < effectiveCooldownMs && (currentMarketTimeMs >= lastTime)) {
+      return true;
+    }
+    return false;
+  }
+
   private getFilePath(): string {
     return path.join(this.dataDir, 'notified_pois.json');
+  }
+
+  private readKeys(): string[] {
+    const filePath = this.getFilePath();
+    if (!fs.existsSync(filePath)) return [];
+    try {
+      const content = readFileWithRetrySync(filePath, 'utf8');
+      const parsed = JSON.parse(content);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   }
 
   hasBeenNotified(uniqueKey: string): boolean {
@@ -44,30 +93,13 @@ export class NotifiedStore {
       if (matchesImpulseOrNewer(key)) return true;
     }
 
-    const filePath = this.getFilePath();
-    if (!fs.existsSync(filePath)) return false;
-    try {
-      const content = fs.readFileSync(filePath, 'utf8');
-      const keys: string[] = JSON.parse(content);
-      return keys.some(matchesImpulseOrNewer);
-    } catch {
-      return false;
-    }
+    const keys = this.readKeys();
+    return keys.some(matchesImpulseOrNewer);
   }
 
   hasDurablyBeenNotified(uniqueKey: string): boolean {
-    const filePath = this.getFilePath();
-    if (!fs.existsSync(filePath)) {
-      return false;
-    }
-
-    try {
-      const content = fs.readFileSync(filePath, 'utf8');
-      const keys: string[] = JSON.parse(content);
-      return keys.includes(uniqueKey) || keys.includes(`INVALIDATED:${uniqueKey}`);
-    } catch (e) {
-      return false;
-    }
+    const keys = this.readKeys();
+    return keys.includes(uniqueKey) || keys.includes(`INVALIDATED:${uniqueKey}`);
   }
 
   markPending(uniqueKey: string): void { this.pending.add(uniqueKey); }
@@ -104,7 +136,7 @@ export class NotifiedStore {
 
     if (fs.existsSync(filePath)) {
       try {
-        const content = fs.readFileSync(filePath, 'utf8');
+        const content = readFileWithRetrySync(filePath, 'utf8');
         keys = JSON.parse(content);
       } catch (e) {
         keys = [];
@@ -120,18 +152,6 @@ export class NotifiedStore {
       keys = keys.slice(keys.length - 500);
     }
 
-    // Safe atomic write logic
-    const tempFilePath = `${filePath}.${Date.now()}.${Math.random().toString(36).substring(2, 6)}.tmp`;
-    try {
-      fs.writeFileSync(tempFilePath, JSON.stringify(keys, null, 2), 'utf8');
-      try {
-        fs.renameSync(tempFilePath, filePath);
-      } catch {
-        fs.copyFileSync(tempFilePath, filePath);
-        try { fs.unlinkSync(tempFilePath); } catch {}
-      }
-    } catch {
-      fs.writeFileSync(filePath, JSON.stringify(keys, null, 2), 'utf8');
-    }
+    atomicWriteFileSync(filePath, JSON.stringify(keys, null, 2), 'utf8');
   }
 }

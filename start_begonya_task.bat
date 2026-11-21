@@ -1,4 +1,4 @@
 @echo off
 chcp 65001 > nul
 cd /d "%~dp0"
-python orchestrator\start_begonya.py
+"C:\Users\piard\AppData\Local\Programs\Python\Python312\python.exe" orchestrator\start_begonya.py

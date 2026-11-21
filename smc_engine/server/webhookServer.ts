@@ -1,4 +1,7 @@
 import express from 'express';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as child_process from 'child_process';
 import { getTwelveDataQueueMetrics } from './twelveDataClient';
 import { getTelegramHealthSnapshot } from './telegramSender';
 import type { SignalDeliveryQueueMetrics } from './signalDeliveryQueue';
@@ -126,6 +129,57 @@ app.get('/watchlist', (req, res) => {
       activeSymbols,
       activePois,
     });
+  } catch (error) {
+    res.status(500).json({ error: String(error) });
+  }
+});
+
+app.get('/shadow/scorecard', (req, res) => {
+  try {
+    const days = req.query.days ? String(req.query.days) : '30';
+    const isTelegram = req.query.telegram === 'true' || req.query.broadcast === 'true';
+    const format = req.query.format ? String(req.query.format) : 'json';
+    const isAll = days === 'all';
+    const candidatePaths = [
+      path.resolve(process.cwd(), 'scripts', 'get_scorecard.py'),
+      path.resolve(__dirname, '..', '..', 'scripts', 'get_scorecard.py'),
+      path.resolve(__dirname, '..', 'scripts', 'get_scorecard.py'),
+      path.resolve(process.cwd(), 'smc_engine', 'scripts', 'get_scorecard.py'),
+    ];
+    const scriptPath = candidatePaths.find(p => fs.existsSync(p)) ?? candidatePaths[0];
+    const args = [scriptPath];
+
+    if (format === 'json') {
+      args.push('--json');
+    }
+    if (isAll) {
+      args.push('--all');
+    } else {
+      args.push('--days', days);
+    }
+    if (isTelegram) {
+      args.push('--telegram');
+    }
+
+    const result = child_process.spawnSync('python', args, {
+      encoding: 'utf-8',
+      timeout: 30000,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+    });
+    if (result.status !== 0) {
+      return res.status(500).json({ error: result.stderr || 'Scorecard execution failed' });
+    }
+
+    if (format === 'json') {
+      try {
+        const data = JSON.parse(result.stdout);
+        return res.status(200).json(data);
+      } catch {
+        return res.status(200).send(result.stdout);
+      }
+    } else {
+      res.type('text/markdown').send(result.stdout);
+    }
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }

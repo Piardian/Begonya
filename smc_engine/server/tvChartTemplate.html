@@ -35,6 +35,7 @@
     window.ENABLE_TV_PRIMITIVES = window.ENABLE_TV_PRIMITIVES === true;
     window.TV_PRIMITIVE_SPIKE_RESULTS = null;
     window.TV_CHART_METADATA = null;
+    window.TV_CHART_ERROR = null;
 
     function initChart() {
       const data = window.chartData;
@@ -121,51 +122,73 @@
       }
 
       window.__refreshChartMetadata = function() {
-        if (data.visibleLogicalRange) {
-          chart.timeScale().setVisibleLogicalRange(data.visibleLogicalRange);
+        try {
+          if (data.visibleLogicalRange) {
+            chart.timeScale().setVisibleLogicalRange(data.visibleLogicalRange);
+          }
+          window.TV_CHART_METADATA = readChartMetadata(chart, candlestickSeries, formattedCandles, chartWidth, chartHeight);
+          return window.TV_CHART_METADATA;
+        } catch (e) {
+          window.TV_CHART_ERROR = e.message || String(e);
+          console.error('[tvChartTemplate] Metadata computation error:', e);
+          return null;
         }
-        window.TV_CHART_METADATA = readChartMetadata(chart, candlestickSeries, formattedCandles, chartWidth, chartHeight);
-        return window.TV_CHART_METADATA;
       };
 
       // Wait a moment for time scale to compute coordinates
       setTimeout(() => {
-        window.__refreshChartMetadata();
+        try {
+          window.__refreshChartMetadata();
 
-        if (window.ENABLE_TV_PRIMITIVES) {
-          runPrimitiveSpike(chart, candlestickSeries, data, formattedCandles);
-          return;
+          if (window.ENABLE_TV_PRIMITIVES) {
+            runPrimitiveSpike(chart, candlestickSeries, data, formattedCandles);
+            return;
+          }
+
+          if (data.disableTemplateOverlay) {
+            clearOverlay();
+            return;
+          }
+
+          drawOverlay(chart, candlestickSeries, data);
+        } catch (e) {
+          window.TV_CHART_ERROR = e.message || String(e);
+          console.error('[tvChartTemplate] Delayed render error:', e);
         }
-
-        if (data.disableTemplateOverlay) {
-          clearOverlay();
-          return;
-        }
-
-        drawOverlay(chart, candlestickSeries, data);
-      }, 500);
+      }, 300);
     }
 
     function readChartMetadata(chart, series, formattedCandles, chartWidth, chartHeight) {
       const timeScale = chart.timeScale();
-      const paneSize = chart.paneSize(0);
-      const timeScaleWidth = timeScale.width();
-      const rightPriceScaleWidth = chartWidth - paneSize.width;
-      const plotLeft = chartWidth - rightPriceScaleWidth - paneSize.width;
-      const visibleLogicalRange = timeScale.getVisibleLogicalRange();
+      const rawPaneSize = chart.paneSize ? chart.paneSize(0) : null;
+      const paneSize = rawPaneSize && rawPaneSize.width > 0 && rawPaneSize.height > 0
+        ? rawPaneSize
+        : { width: Math.max(100, chartWidth - 60), height: Math.max(100, chartHeight - 30) };
+      const timeScaleWidth = timeScale.width ? timeScale.width() : paneSize.width;
+      const rightPriceScaleWidth = Math.max(0, chartWidth - paneSize.width);
+      const plotLeft = Math.max(0, chartWidth - rightPriceScaleWidth - paneSize.width);
+      const visibleLogicalRange = timeScale.getVisibleLogicalRange ? timeScale.getVisibleLogicalRange() : null;
       const firstVisibleLogical = visibleLogicalRange ? visibleLogicalRange.from : 0;
-      const lastVisibleLogical = visibleLogicalRange ? visibleLogicalRange.to : formattedCandles.length - 1;
-      const topPrice = series.coordinateToPrice(0);
-      const bottomPrice = series.coordinateToPrice(Math.max(0, paneSize.height - 1));
+      const lastVisibleLogical = visibleLogicalRange ? visibleLogicalRange.to : (formattedCandles.length ? formattedCandles.length - 1 : 0);
+      const rawTop = series.coordinateToPrice ? series.coordinateToPrice(0) : null;
+      const rawBottom = series.coordinateToPrice ? series.coordinateToPrice(Math.max(0, paneSize.height - 1)) : null;
+      const candleMin = formattedCandles.length ? Math.min(...formattedCandles.map(c => c.low)) : 0;
+      const candleMax = formattedCandles.length ? Math.max(...formattedCandles.map(c => c.high)) : 100;
+      const topPrice = (rawTop !== null && Number.isFinite(rawTop)) ? rawTop : candleMax;
+      const bottomPrice = (rawBottom !== null && Number.isFinite(rawBottom)) ? rawBottom : candleMin;
       const visiblePriceRange = {
         min: Math.min(topPrice, bottomPrice),
         max: Math.max(topPrice, bottomPrice),
       };
 
+      const barSpacing = (timeScale.options && typeof timeScale.options === 'function')
+        ? (timeScale.options().barSpacing || 6)
+        : 6;
+
       return {
         imageWidth: chartWidth,
         imageHeight: chartHeight,
-        timeframe: window.chartData.timeframe || '15m',
+        timeframe: (window.chartData && window.chartData.timeframe) || '15m',
         firstVisibleLogical,
         lastVisibleLogical,
         visiblePriceRange,
@@ -173,9 +196,9 @@
         plotTop: 0,
         plotWidth: paneSize.width,
         plotHeight: paneSize.height,
-        devicePixelRatio: window.devicePixelRatio,
+        devicePixelRatio: window.devicePixelRatio || 1,
         rightPriceScaleWidth,
-        barSpacing: timeScale.options().barSpacing,
+        barSpacing,
         timeScaleWidth,
       };
     }
@@ -623,8 +646,13 @@
       ctx.fillText(`${data.symbol} — ${data.tradeDirection.toUpperCase()} — Grade ${data.grade}`, 30, 40);
     }
 
-    // Call initChart directly to run on load
-    initChart();
+    // Call initChart safely with error capture
+    try {
+      initChart();
+    } catch (e) {
+      window.TV_CHART_ERROR = e.message || String(e);
+      console.error('[tvChartTemplate] initChart top error:', e);
+    }
   </script>
 </body>
 </html>

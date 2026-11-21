@@ -133,4 +133,24 @@ describe('Telegram Sender', () => {
     const res = await sendTelegramPhoto(dummyBuffer);
     expect(res).toBe(false);
   });
+
+  test('should retry photo send and succeed if retry passes', async () => {
+    const mockFetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        text: async () => 'Internal Server Error',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ok: true }),
+      });
+    global.fetch = mockFetch;
+
+    const dummyBuffer = Buffer.from('mock_png');
+    const res = await sendTelegramPhoto(dummyBuffer);
+    expect(res).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
 });

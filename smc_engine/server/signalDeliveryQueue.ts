@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { atomicWriteFileSync } from './atomicFile';
 import type { Symbol } from './candleStore';
 import type { NotificationCandidate } from './pipeline';
 import type { SignalBenchmark } from '../src/signalBenchmark';
@@ -315,11 +316,7 @@ export class SignalDeliveryQueue {
   }
 
   private persist(): void {
-    fs.mkdirSync(this.dataDir, { recursive: true });
-    const filePath = this.filePath();
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify([...this.items.values()], null, 2), 'utf8');
-    fs.renameSync(tmp, filePath);
+    atomicWriteFileSync(this.filePath(), JSON.stringify([...this.items.values()], null, 2), 'utf8');
   }
 
   private telemetry(item: QueuedSignalDelivery, event: DeliveryQueueState): void {

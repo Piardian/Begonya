@@ -33,7 +33,9 @@ import { MacroGateAdapter } from './macroGateAdapter';
 import { ActivePoiWatchlist } from './activePoiWatchlist';
 import { PaperOutcomeTracker } from './paperOutcomeTracker';
 import { captureMacroSnapshot } from './macroOutcomeEvidence';
-import { calculateTradeExpectancyPlan } from '../src/tradeExpectancyEngine';
+import { applyMacroRiskToPlan } from '../src/tradeExpectancyEngine';
+import { archiveSignalFlowMarket, recordSignalFlowEvent } from './signalFlowMeasurement';
+import { M1ConfirmationWatcher, classifyHtfPdRouting } from './m1ConfirmationWatcher';
 
 const signalIntelligenceSnapshotWriter = new FileSignalIntelligenceSnapshotWriter();
 const signalRepository = new InMemorySignalRepository();
@@ -74,7 +76,11 @@ export async function pollAndProcess(
       fetchedCount = 0;
     } else {
       const existing = candleStore.getCandles(symbol, timeframe);
-      const outputSize = existing.length === 0 ? 100 : 10;
+      const intervalMs = timeframe === '1m' ? 60_000 : timeframe === '15m' ? 900_000
+        : timeframe === '1h' ? 3_600_000 : 14_400_000;
+      const lastTimestamp = existing[existing.length - 1]?.timestamp;
+      const outputSize = !Number.isFinite(lastTimestamp) ? 100
+        : Math.min(500, Math.max(10, Math.ceil((Date.now() - lastTimestamp) / intervalMs) + 2));
 
       const fetched = await fetchCandles(symbol, timeframe, outputSize);
       fetchedCount = fetched.length;
@@ -99,6 +105,7 @@ export async function pollAndProcess(
 
       try {
         const detectionTimer = telemetryTimer();
+        archiveSignalFlowMarket(symbol, candleStore);
         const candidates = runPipeline(symbol, candleStore, notifiedStore);
         const detectionTimeMs = elapsedMs(detectionTimer);
         const detectionEnd = new Date().toISOString();
@@ -144,23 +151,17 @@ export async function pollAndProcess(
               candidate.gradeResult.totalScore
             );
             candidate.macroEvaluation = macroGate;
-            if (candidate.expectancyPlan) {
-              const poi = candidate.poi as any;
-              const zoneLow = candidate.poiType === 'OB' ? poi.low : poi.gapLow;
-              const zoneHigh = candidate.poiType === 'OB' ? poi.high : poi.gapHigh;
-              candidate.expectancyPlan = calculateTradeExpectancyPlan({
-                symbol: candidate.symbol,
-                direction: candidate.tradeDirection,
-                zoneLow,
-                zoneHigh,
-                currentPrice: candidate.currentPrice,
-                grade: candidate.gradeResult.grade as any,
-                totalScore: candidate.gradeResult.totalScore,
-                atr15mPips: candidate.atr15mPips,
-                liquidityMagnet: candidate.liquidityMagnet,
-                opposingObstacle: candidate.opposingObstacle,
-                macroEvaluation: macroGate,
+            // Register the common SMC population before macro, risk and delivery selection.
+            // Approved and blocked candidates use exactly the same paper execution policy.
+            try {
+              PaperOutcomeTracker.getInstance().registerCandidate(candidate, undefined, {
+                isShadowCounterfactual: !macroGate.allowed,
               });
+            } catch (trackerErr) {
+              console.warn(`[PaperOutcomeTracker] Baseline registration failed for ${signalId}:`, trackerErr);
+            }
+            if (candidate.expectancyPlan) {
+              candidate.expectancyPlan = applyMacroRiskToPlan(candidate.expectancyPlan, macroGate);
             }
             console.log(`[Begonya Score: ${macroGate.begonyaScore}/100 - ${macroGate.scoreTier}] [Signal: ${signalId}] ${symbol} ${candidate.tradeDirection.toUpperCase()} -> ${macroGate.gateStatusMessage}`);
             if (!macroGate.allowed) {
@@ -354,11 +355,70 @@ export async function pollAndProcess(
               continue;
             }
 
+            // A2 (kullanıcı kararı): 4H veya 1H premium/discount işlem yönüne ters ise 15M kartı
+            // gönderilmez. Kurulum yalnızca 1M teyidi gelirse ve azaltılmış riskle bildirilir.
+            const htfRouting = classifyHtfPdRouting(candidate);
+            if (htfRouting.requiresM1Confirmation) {
+              const watcherRegistered = M1ConfirmationWatcher.getInstance().register(candidate, {
+                mode: 'CONFIRMATION_ONLY',
+                reason: htfRouting.reason,
+              });
+              console.log(
+                `[Signal: ${signalId}] 15M card withheld: ${htfRouting.reason} ` +
+                  `(M1 watcher ${watcherRegistered ? 'registered' : 'NOT registered'})`
+              );
+              // The POI is consumed either way so it is not re-evaluated every 15 minutes.
+              markCandidateAsNotified(notifiedStore, candidate);
+              setupFamilyGuard.recordNotification(candidate);
+              operationalState.healthStatus.telegram = 'SKIPPED';
+              operationalState.healthStatus.screenshot = 'SKIPPED';
+              operationalState.healthStatus.overlay = 'SKIPPED';
+              operationalState.healthStatus.evidence = 'OK';
+              recordSignalOperationalTelemetry(
+                candidate,
+                symbol,
+                profile,
+                executionPipeline,
+                candles15m,
+                operationalState,
+                validationGate,
+                detectionTimer.startedAtIso,
+                detectionEnd,
+                detectionTimeMs,
+                executionTimeMs,
+                formatterTimeMs,
+                screenshotTimeMs,
+                telegramSendTimeMs,
+                signalTimer.startedAtIso,
+                executionStatus,
+                riskStatus,
+                false
+              );
+              recordSignalPipelineTelemetry({
+                signalId,
+                symbol,
+                profile,
+                detectionStart: detectionTimer.startedAtIso,
+                detectionEnd,
+                detectionTimeMs,
+                executionTimeMs,
+                formatterTimeMs,
+                screenshotTimeMs,
+                telegramSendTimeMs,
+                totalPipelineTimeMs: elapsedMs(signalTimer),
+                executionStatus,
+                riskStatus,
+                notificationDelivered: false,
+              });
+              continue;
+            }
+
             if (deliveryQueue) {
               const queuedAt = new Date().toISOString();
               const queued = deliveryQueue.enqueue(candidate, queuedAt);
               if (queued.state === 'QUEUED' || queued.state === 'DISPATCHING' || queued.state === 'RATE_LIMIT_RETRY') {
                 setupFamilyGuard.recordNotification(candidate);
+                M1ConfirmationWatcher.getInstance().register(candidate, { mode: 'FOLLOW_UP' });
               }
               pendingTransferredToQueue = queued.state === 'QUEUED' ||
                 queued.state === 'DISPATCHING' ||
@@ -502,6 +562,7 @@ export async function pollAndProcess(
             }
             markCandidateAsNotified(notifiedStore, candidate);
             setupFamilyGuard.recordNotification(candidate);
+            M1ConfirmationWatcher.getInstance().register(candidate, { mode: 'FOLLOW_UP' });
             try {
               const macroSnapshot = captureMacroSnapshot(candidate);
               PaperOutcomeTracker.getInstance().registerCandidate(candidate, macroSnapshot);
@@ -833,6 +894,8 @@ export async function pollAndProcess(
     pollFailureReason = err instanceof Error ? err.message : String(err);
     console.error(`pollAndProcess failed for ${symbol} (${timeframe}):`, err);
   } finally {
+    recordSignalFlowEvent('POLL', { symbol, timeframe, startedAt: pollTimer.startedAtIso,
+      durationMs: elapsedMs(pollTimer), success: pollSuccess, fetchedCandles: fetchedCount, failureReason: pollFailureReason });
     recordPollingTelemetry({
       type: 'polling',
       symbol,
@@ -894,6 +957,7 @@ function markCandidateAsNotified(store: NotifiedStore, candidate: NotificationCa
   for (const key of candidateReservationKeys(candidate)) {
     store.markAsNotified(key);
   }
+  store.recordSymbolNotification(candidate.symbol, candidate.marketDataTimestamp ?? Date.now());
   try {
     ActivePoiWatchlist.getInstance().markPoiTested(candidate.symbol, candidate.dedupeKey ?? candidate.uniqueKey);
   } catch {
@@ -1081,20 +1145,43 @@ function visibleRangeFromMetadata(metadata: ChartMetadata): { from: number; to: 
   };
 }
 
+function getAnalysisCandle(
+  candidate: import('./pipeline').NotificationCandidate,
+  candles15m: import('./candleStore').StoredCandle[]
+): import('./candleStore').StoredCandle | undefined {
+  if (candidate.marketDataTimestamp) {
+    const found = candles15m.find(c => c.timestamp === candidate.marketDataTimestamp);
+    if (found) return found;
+  }
+  const now = Date.now();
+  for (let i = candles15m.length - 1; i >= 0; i--) {
+    const c = candles15m[i];
+    if (c.timestamp + 15 * 60000 <= now) {
+      return c;
+    }
+  }
+  return candles15m[candles15m.length - 1];
+}
+
 function validateSignalChartSync(
   candidate: import('./pipeline').NotificationCandidate,
   candles15m: import('./candleStore').StoredCandle[]
 ): void {
-  const lastCandle = candles15m[candles15m.length - 1];
   const signalId = candidate.signalId ?? candidate.uniqueKey;
 
-  if (!lastCandle) {
+  if (!candles15m || candles15m.length === 0) {
     throw new Error(`[Signal: ${signalId}] Signal/chart sync failed: missing 15m candles.`);
   }
 
-  if (!pricesMatch(candidate.currentPrice, lastCandle.close)) {
+  const analysisCandle = getAnalysisCandle(candidate, candles15m);
+  const lastCandle = candles15m[candles15m.length - 1];
+
+  const matchesAnalysis = analysisCandle ? pricesMatch(candidate.currentPrice, analysisCandle.close) : false;
+  const matchesLast = pricesMatch(candidate.currentPrice, lastCandle.close);
+
+  if (!matchesAnalysis && !matchesLast) {
     throw new Error(
-      `[Signal: ${signalId}] Signal/chart sync failed: candidate currentPrice ${candidate.currentPrice} does not match 15m last close ${lastCandle.close}.`
+      `[Signal: ${signalId}] Signal/chart sync failed: candidate currentPrice ${candidate.currentPrice} does not match 15m analysis close ${analysisCandle?.close ?? 'unknown'} or last close ${lastCandle.close}.`
     );
   }
 
@@ -1117,6 +1204,7 @@ function logSignalChartSync(
 ): void {
   const signalId = candidate.signalId ?? candidate.uniqueKey;
   const lastCandle = candles15m[candles15m.length - 1];
+  const analysisCandle = getAnalysisCandle(candidate, candles15m);
   const zone =
     candidate.poiType === 'OB'
       ? {
@@ -1135,7 +1223,9 @@ function logSignalChartSync(
         signalTimestamp: candidate.signalContext?.timestamp ?? candidate.poi.relatedEvent.breakTimestamp,
         snapshotTimestamp: lastCandle?.timestamp,
         lastCandleTime: lastCandle?.timestamp,
+        analysisCandleTime: analysisCandle?.timestamp,
         currentPrice: candidate.currentPrice,
+        analysisClose: analysisCandle?.close,
         lastClose: lastCandle?.close,
         zoneHigh: zone.zoneHigh,
         zoneLow: zone.zoneLow,
@@ -1145,8 +1235,9 @@ function logSignalChartSync(
   );
 }
 
-function pricesMatch(left: number, right: number): boolean {
-  return Math.abs(left - right) < 0.0000001;
+function pricesMatch(left: number, right: number, tolerance: number = 0.0001): boolean {
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
+  return Math.abs(left - right) <= tolerance;
 }
 
 function maybeWriteSignalIntelligenceSnapshot(candidate: import('./pipeline').NotificationCandidate): void {
