@@ -5,5 +5,5 @@ echo ======================================================================
 echo  🌺 BEGONYA: KURUMSAL MAKRO REJİM & SMC CHECKLIST İŞLEM SİSTEMİ 🌺
 echo ======================================================================
 cd /d "%~dp0"
-python orchestrator\start_begonya.py
+"%~dp0.venv\Scripts\python.exe" orchestrator\start_begonya.py
 pause

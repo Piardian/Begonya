@@ -119,7 +119,8 @@ describe('Outcome measurement regressions', () => {
   });
 
   test('macro blocked and approved candidates have identical partial-TP behavior and policy IDs', () => {
-    const a = tracker('approved'), b = tracker('blocked');
+    const classic = { enablePartialTp: false, enableTieredTrailing: false };
+    const a = tracker('approved', classic), b = tracker('blocked', classic);
     for (const [t, shadow] of [[a, false], [b, true]] as const) {
       const snapshot = createFallbackMacroSnapshot('EURUSD', 'long', time);
       t.engine.registerCandidate(t.candidate, { ...snapshot, macroAction: shadow ? 'VETO' : 'PROCEED' }, { isShadowCounterfactual: shadow, observedAtMs: time });
@@ -154,7 +155,7 @@ describe('Outcome measurement regressions', () => {
   });
 
   test('paper measurement preserves the planned structural stop and bounded target', () => {
-    const { engine, candidate, output } = tracker('planned-target');
+    const { engine, candidate, output } = tracker('planned-target', { enablePartialTp: false, enableTieredTrailing: false });
     const plan = calculateTradeExpectancyPlan({ symbol: 'EURUSD', direction: 'long', zoneLow: 1.1,
       zoneHigh: 1.1001, currentPrice: 1.10005, grade: 'A', totalScore: 85, atr15mPips: 10 });
     engine.registerCandidate({ ...candidate, expectancyPlan: plan }, createFallbackMacroSnapshot('EURUSD', 'long', time), { observedAtMs: time });

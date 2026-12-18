@@ -1,9 +1,45 @@
 import logging
+import re
 from typing import Dict, Any
+from pydantic import BaseModel, Field
 from core.key_manager import DualCascadeRouter
 from agents.schemas import LiquidityOutput, GrowthOutput, MacroStrategistOutput
 
 logger = logging.getLogger("MacroSpecialistAgents")
+
+
+class _TurkishStrategistTextFields(BaseModel):
+    primary_regime: str = Field(description="Tamamen Türkçe birincil makro rejim başlığı")
+    macro_rationale: str = Field(description="Tamamen akıcı ve kurumsal Türkçe makroekonomik sentez raporu")
+    horizon_today: str = Field(description="Tamamen Türkçe günlük makro görünüm")
+    horizon_this_week: str = Field(description="Tamamen Türkçe haftalık makro görünüm")
+    horizon_this_month: str = Field(description="Tamamen Türkçe aylık makro görünüm")
+
+
+_EN_STOPWORDS_RE = re.compile(
+    r"\b(the|and|with|while|remains?|characterized|environment|however|despite|"
+    r"between|against|incoming|evaluate|monitor|persistent|global|markets?|"
+    r"liquidity|inflation|growth|pressure|yields?|spreads?|supported|requires?)\b",
+    flags=re.IGNORECASE,
+)
+_TR_WORDS_RE = re.compile(
+    r"\b(ve|ile|için|olan|ancak|olarak|rağmen|piyasa|faiz|büyüme|enflasyon|"
+    r"likidite|dolar|getiri|baskı|destek|seviye|rejim|yön|izlenmeli|korunmalı)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _looks_english(text: str) -> bool:
+    if not text or not text.strip():
+        return False
+    en_hits = len(_EN_STOPWORDS_RE.findall(text))
+    tr_hits = len(_TR_WORDS_RE.findall(text))
+    has_tr_chars = any(ch in text for ch in "çğıöşüÇĞİÖŞÜ")
+    if en_hits >= 3 and tr_hits == 0 and not has_tr_chars:
+        return True
+    if en_hits >= 5 and en_hits > tr_hits * 2:
+        return True
+    return False
 
 class MacroSpecialists:
     def __init__(self):
@@ -21,6 +57,7 @@ class MacroSpecialists:
         nfci_data = metrics.get('financial_conditions_analysis', {})
         dxy_trend = metrics.get('dxy_trend_analysis', {})
         t0_stress = metrics.get('t0_fast_stress_analysis', {})
+        bond_vol = metrics.get('bond_volatility_analysis', {})
 
         prompt = f"""
         Aşağıdaki dinamik ve delta destekli likidite metriklerini kurumsal bir tahvil/likidite uzmanı olarak değerlendir:
@@ -30,6 +67,7 @@ class MacroSpecialists:
         - Tetikleyiciler: {t0_stress.get('triggers')}
         - HYG / LQD Kredi Oranı: {t0_stress.get('hyg_lqd_ratio')} (1G: %{t0_stress.get('hyg_lqd_delta_1d_pct')}, 5G: %{t0_stress.get('hyg_lqd_delta_5d_pct')})
         - VIX Seviyesi & Değişimi: {t0_stress.get('vix_level')} (1G: %{t0_stress.get('vix_delta_1d_pct')}, 5G: %{t0_stress.get('vix_delta_5d_pct')})
+        - Tahvil Oynaklığı (MOVE Endeksi): {bond_vol.get('move_level')} ({bond_vol.get('regime')}, 1G: %{bond_vol.get('move_delta_1d_pct')})
         - Uyarı: {t0_stress.get('warning')}
         
         [GETİRİ EĞRİSİ VE ÇOKLU ZAMAN DİLİMLİ SLOPE TRENDİ]:
@@ -72,10 +110,12 @@ class MacroSpecialists:
         3. HY OAS ile HYG/LQD'yi birlikte değerlendir; benign bir kredi spreadini "temerrüt riski yok" şeklinde yorumlama.
         4. ICSA'yı kendi haftalık işsizlik başvurusu serisi olarak kullan; NFP'nin gerçekleşmesini teyit ettiği iddiasında bulunma.
         5. TGA VERGİ SEZONSALLIĞI: Eğer is_tga_tax_season True ise ({liq_dyn.get('is_tga_tax_season')}), bunun likidite ölçümünü etkileyebileceğini belirt; kalıcı kriz sonucu çıkarma.
+        6. ZORUNLU DİL KURALI: Enum (sabit seçenekli) şema alanları dışındaki TÜM metin alanlarını (`key_driver`, `summary`, `hyg_lqd_stress`) KESİNLİKLE %100 AKICI VE KURUMSAL TÜRKÇE ile yaz. İngilizce cümle veya İngilizce açıklama yazmak kesinlikle yasaktır.
         """
         system_instruction = (
             "Sen Wall Street düzeyinde çalışan bir Baş Likidite, Kredi ve Tahvil Piyasası Analistisin. "
-            "Fed bilançosuna, T-0 anlık piyasa stresine (HYG/LQD, VIX), haftalık ICSA istihdamına ve Chicago Fed NFCI endeksine bakarsın."
+            "Fed bilançosuna, T-0 anlık piyasa stresine (HYG/LQD, VIX), haftalık ICSA istihdamına ve Chicago Fed NFCI endeksine bakarsın. "
+            "Serbest metin alanlarının tamamını (`key_driver`, `summary`, `hyg_lqd_stress`) her zaman kusursuz ve akıcı Türkçe ile yazarsın."
         )
 
         logger.info("🌊 [Ajan 1: Likidite Analisti] Çalışıyor...")
@@ -101,9 +141,12 @@ class MacroSpecialists:
         
         [ABD İSTİSNACILIĞI VS KÜRESEL DÖNGÜ AYRIŞMASI]:
         - ABD İç Piyasası: {cycle.get('us_domestic_cycle')} (İşsizlik: %{cycle.get('unemployment_rate')}, NFP: {cycle.get('nfp_value')}K, ICSA: {cycle.get('icsa_claims')}K)
-        - Küresel Sanayi Döngüsü: {cycle.get('global_macro_cycle')} (Bakır/Altın 4H Δ: %{cg.get('delta_4w_pct')})
+        - Küresel Sanayi Döngüsü: {cycle.get('global_macro_cycle')} (Bakır/Altın 4H Δ: %{cg.get('delta_4w_pct')}, Yalın Bakır 4H Δ: %{cg.get('copper_roc_4w_pct')}, Altın 4H Δ: %{cg.get('gold_roc_4w_pct')})
+        - Çin / Offshore Yuan Nabzı (USDCNH): {cg.get('usdcnh_level')} (4H Δ: %{cg.get('usdcnh_roc_4w_pct')} -> {cg.get('china_impulse_state')})
+        - Altın Parasal Çarpıtması Var mı?: {cg.get('is_gold_monetary_distortion')}
         - Döngü Teşhisi: {cycle.get('regime_diagnosis')}
         - Rasyonel: {cycle.get('rationale')}
+        - 14 Günlük Ekonomik Sürpriz İvmesi: {metrics.get('surprise_momentum', {})}
         
         [TRANSATLANTİK FAİZ MAKASI (US10Y - ALMANYA 10Y BUND)]:
         - US 10Y: %{transatlantic.get('us10y')} | Almanya 10Y Bund: %{transatlantic.get('de10y_bund')}
@@ -125,10 +168,12 @@ class MacroSpecialists:
         2. ABD-küresel ayrışması varsa bunu ilgili ölçülebilir kanıtlarla açıkla; Bakır/Altın oranını tek başına küresel büyümenin kesin kanıtı gibi sunma.
         3. Transatlantik spread seviyesini ve yönünü aktar; enerji/terms-of-trade cezasını ayrı bir kanal olarak değerlendir.
         4. Bir ekonomik rejim için kanıtlar çatışıyorsa "MIXED" veya belirsizlik belirt; zorunlu etiketleme yapma.
+        5. ZORUNLU DİL KURALI: Enum (sabit seçenekli) şema alanları dışındaki TÜM metin alanlarını (`us_vs_global_divergence`, `summary`) KESİNLİKLE %100 AKICI VE KURUMSAL TÜRKÇE ile yaz. İngilizce cümle kullanmak yasaktır.
         """
         system_instruction = (
             "Sen Bridgewater Associates standartlarında çalışan bir Kıdemli Makro Dörtgen ve Emtia Analistisin. "
-            "ABD İstisnacılığı ile küresel sanayi yavaşlaması arasındaki makası ve Transatlantik faiz makasını teşhis edersin."
+            "ABD İstisnacılığı ile küresel sanayi yavaşlaması arasındaki makası ve Transatlantik faiz makasını teşhis edersin. "
+            "Serbest metin alanlarının tamamını (`us_vs_global_divergence`, `summary`) her zaman kusursuz ve akıcı Türkçe ile yazarsın."
         )
 
         logger.info("📈 [Ajan 2: Büyüme & Emtia Analisti] Çalışıyor...")
@@ -230,6 +275,13 @@ class MacroSpecialists:
         - Dolar Majörleri Kapıları: USDJPY: {cross_gates.get('USDJPY', 'NEUTRAL_RANGE')}, GBPUSD: {cross_gates.get('GBPUSD', 'NEUTRAL_RANGE')}, USDCAD: {cross_gates.get('USDCAD', 'NEUTRAL_RANGE')}, USDCHF: {cross_gates.get('USDCHF', 'NEUTRAL_RANGE')}
         - UK Policy Evidence: {economic_panel.get('uk_policy', {})}
         - Canada Policy Evidence: {economic_panel.get('canada_policy', {})}
+        - Japan Policy & JGB Curve: {economic_panel.get('japan_policy', {})}
+        - Swiss SNB Policy & SARON: {economic_panel.get('swiss_policy', {})}
+        - 5Y5Y İleri Enflasyon Beklentisi (T5YIFR): {economic_panel.get('inflation_expectations_regime', {})}
+        - Tahvil Oynaklığı (MOVE): {metrics.get('bond_volatility_analysis', {})}
+        - Çin / Bakır-Altın Çapraz Teyidi: {cg}
+        - Ekonomik Sürpriz İvmesi (14G): {metrics.get('surprise_momentum', {})}
+        - CFTC COT Kurumsal Pozisyonlanma & Kalabalıklaşma: {metrics.get('cftc_cot_analysis', {}).get('crowded_warnings', [])}
         
         ANALİZ SÖZLEŞMESİ:
         1. VERİYİ ÖNCELE: Sonucu önceden varsayma. Her yönsel çıkarımı, onu destekleyen ölçülebilir faktörlerle açıkla.
@@ -247,16 +299,68 @@ class MacroSpecialists:
            - horizon_this_week: Faiz, likidite, kredi ve yaklaşan makro olayların yön etkisi. Kesin fiyat verme.
            - horizon_this_month: Makro rejim ve senaryo rotası. Kesin fiyat verme.
         12. ÇATIŞMA RAPORU: Bullish ve bearish kanıtlar birlikte varsa ikisini de belirt; yapay kesinlik üretme.
+        13. ZORUNLU DİL KURALI (KESİN EMİR): `primary_regime`, `macro_rationale`, `horizon_today`, `horizon_this_week` ve `horizon_this_month` alanlarının TAMAMINI %100 AKICI, DOĞAL VE KURUMSAL FİNANS TÜRKÇESİ İLE YAZ! Tek bir İngilizce cümle veya İngilizce başlık kullanmak kesinlikle yasaktır (Örn: 'Late-Cycle Overheating' yerine 'Geç Döngü Aşırı Isınma ve Küresel Ayrışma' yaz).
         """
         system_instruction = (
             "Sen küresel bir makro yatırım komitesi için kanıt-odaklı sentez üreten kıdemli bir makro stratejistsin. "
-            "Veri kaynaklarını, zaman ufuklarını, çelişkili sinyalleri ve belirsizliği açıkça ayır; sonuçları önceden varsayma."
+            "Veri kaynaklarını, zaman ufuklarını, çelişkili sinyalleri ve belirsizliği açıkça ayır; sonuçları önceden varsayma. "
+            "TÜM serbest metin ve rapor alanlarını (`primary_regime`, `macro_rationale`, `horizon_today`, `horizon_this_week`, `horizon_this_month`) istisnasız her zaman %100 akıcı Türkçe ile kaleme alırsın; İngilizce metin üretmezsin."
         )
 
         logger.info("🧠 [Ajan 3: Baş Makro Stratejist] Asimetrik Rejim Sentezi Üretiyor...")
-        return self.router.execute_structured(
+        raw_output = self.router.execute_structured(
             role="strategist",
             prompt=prompt,
             schema=MacroStrategistOutput,
             system_instruction=system_instruction
         )
+        return self._ensure_turkish_strategist_output(raw_output)
+
+    def _ensure_turkish_strategist_output(self, output: MacroStrategistOutput) -> MacroStrategistOutput:
+        """Eğer yedek/lite LLM modeli İngilizce metin ürettiyse anında kurumsal Türkçeye çevirir."""
+        needs_translation = any(
+            _looks_english(val)
+            for val in (
+                output.primary_regime,
+                output.macro_rationale,
+                output.horizon_today,
+                output.horizon_this_week,
+                output.horizon_this_month,
+            )
+        )
+        if not needs_translation:
+            return output
+
+        logger.warning("⚠️ [Dil Kalkanı] Stratejist çıktısında İngilizce metin tespit edildi; otomatik olarak kurumsal Türkçeye çevriliyor...")
+        tr_prompt = f"""
+        Aşağıdaki makroekonomik stratejist raporu alanlarını hiçbir veriyi, sayıyı veya anlamı değiştirmeden,
+        %100 akıcı, doğal ve kurumsal finans Türkçesine çevir. Kesinlikle hiçbir İngilizce cümle veya İngilizce ibare bırakma:
+
+        - primary_regime: {output.primary_regime}
+        - macro_rationale: {output.macro_rationale}
+        - horizon_today: {output.horizon_today}
+        - horizon_this_week: {output.horizon_this_week}
+        - horizon_this_month: {output.horizon_this_month}
+        """
+        try:
+            translated = self.router.execute_structured(
+                role="analyst",
+                prompt=tr_prompt,
+                schema=_TurkishStrategistTextFields,
+                system_instruction=(
+                    "Sen uzman bir finans ve makroekonomi çevirmenisin. Verilen tüm alanları eksiksiz, "
+                    "doğal ve kurumsal yatırım komitesi Türkçesine çevirirsin."
+                ),
+            )
+            return output.model_copy(
+                update={
+                    "primary_regime": translated.primary_regime.strip() or output.primary_regime,
+                    "macro_rationale": translated.macro_rationale.strip() or output.macro_rationale,
+                    "horizon_today": translated.horizon_today.strip() or output.horizon_today,
+                    "horizon_this_week": translated.horizon_this_week.strip() or output.horizon_this_week,
+                    "horizon_this_month": translated.horizon_this_month.strip() or output.horizon_this_month,
+                }
+            )
+        except Exception as exc:
+            logger.error(f"Türkçe çeviri yedek katmanı hatası: {exc}")
+            return output

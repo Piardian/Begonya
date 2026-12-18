@@ -154,10 +154,15 @@ describe('Webhook Server - Health check', () => {
 
   test('returns 200 and shadow scorecard data on GET /shadow/scorecard', async () => {
     const res = await request(app).get('/shadow/scorecard').expect(200);
-    expect(res.body).toEqual(expect.objectContaining({
+    const periodShape = expect.objectContaining({
       total_candidates: expect.any(Number),
       filled_trades: expect.any(Number),
       net_r: expect.any(Number),
+    });
+    expect(res.body).toEqual(expect.objectContaining({
+      monthly: periodShape,
+      all_time: periodShape,
+      user_shadow: expect.any(Object),
     }));
   });
 });

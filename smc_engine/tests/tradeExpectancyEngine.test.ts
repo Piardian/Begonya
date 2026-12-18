@@ -144,6 +144,31 @@ describe('TradeExpectancyEngine', () => {
     expect(plan.resolvedLiquidityMagnet?.priceLevel).toBeCloseTo(1.10305, 4);
   });
 
+  it('looks past an unviable single-swing pullback kink (pointsCount=1) to target the structural swing high', () => {
+    const swings = [
+      // Single minor pullback high right outside the box (1.1024 -> < 1.5R from referenceEntryPrice)
+      { type: 'high' as const, price: 1.1024, formedAtIndex: 6, confirmedAtIndex: 8, timestamp: 600 },
+      // Real structural impulse high at 1.1045 (~3.4R, within 4.5R cap)
+      { type: 'high' as const, price: 1.1045, formedAtIndex: 2, confirmedAtIndex: 4, timestamp: 200 },
+    ];
+
+    const plan = calculateTradeExpectancyPlan({
+      symbol: 'EURUSD',
+      direction: 'long',
+      zoneLow: 1.1000,
+      zoneHigh: 1.1015,
+      currentPrice: 1.1018,
+      grade: 'A',
+      totalScore: 7,
+      atr15mPips: 10,
+      swings15m: swings,
+    });
+
+    expect(plan.isAdmissible).toBe(true);
+    expect(plan.tp2.price).toBeCloseTo(1.1045, 4);
+    expect(plan.netRiskRewardRatio).toBeGreaterThanOrEqual(2.0);
+  });
+
   it('does not manufacture probabilities or Kelly sizing from a high macro score', () => {
     const basePlan = calculateTradeExpectancyPlan({
       symbol: 'EURUSD',

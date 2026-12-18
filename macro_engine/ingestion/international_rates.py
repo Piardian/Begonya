@@ -93,11 +93,13 @@ class InternationalRatesDataIngestion:
 
         current_val = closes[-1]
         prev_val = closes[-2] if len(closes) > 1 else current_val
-        val_5d_ago = closes[-6] if len(closes) >= 6 else closes[0]
-        month_ago_val = closes[-21] if len(closes) >= 21 else closes[0]
+        # OECD series (IRSTCI01AUM156N / IR3TIB01NZM156N) are monthly observations.
+        # Never treat 6 months ago (closes[-6]) as a 5-day yield delta.
+        val_5d_ago = current_val
+        month_ago_val = closes[-2] if len(closes) >= 2 else closes[0]
 
         pct_change_daily = round(((current_val - prev_val) / prev_val) * 100, 2) if prev_val else 0.0
-        pct_change_5d = round(((current_val - val_5d_ago) / val_5d_ago) * 100, 2) if val_5d_ago else 0.0
+        pct_change_5d = 0.0
         pct_change_4w = round(((current_val - month_ago_val) / month_ago_val) * 100, 2) if month_ago_val else 0.0
 
         window_60d = closes[-60:]
@@ -113,6 +115,8 @@ class InternationalRatesDataIngestion:
             "change_pct_4w": pct_change_4w,
             "pct_rank_60d": pct_rank_60d,
             "history_close": closes,
+            "frequency": "monthly",
+            "is_daily_yield": False,
             "source": f"FRED {label} ({series_id})",
             "fallback_used": False,
         }

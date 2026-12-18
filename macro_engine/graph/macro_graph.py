@@ -14,7 +14,10 @@ from preprocessing.policy_expectations import build_policy_expectations
 from preprocessing.crypto_rotation import evaluate_crypto_rotation
 from ingestion.bank_of_england import BankOfEnglandDataIngestion
 from ingestion.bank_of_canada import BankOfCanadaDataIngestion
+from ingestion.boj_snb_data import JapanMOFAndBOJIngestion, SwissSNBIngestion
+from ingestion.cftc_cot import CFTCCOTIngestion
 from ingestion.crypto_rotation_data import CryptoRotationDataIngestion
+from ingestion.ecb_data import ECBDataIngestion
 
 
 class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
@@ -59,6 +62,39 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
         raw_fred["CA_POLICY_RATE_SOURCE_DATE"] = ca_policy_rate.get("observation_date")
         raw_fred.setdefault("data_quality", {})["ca_policy_rate"] = ca_policy_rate
 
+        # Japonya (BOJ) ve İsviçre (SNB) Politika Faizleri + Günlük ECB 10Y Bund Getirisi
+        if as_of is None and type(self.market_ingest).__name__ == "MarketDataIngestion":
+            try:
+                jp_rate = JapanMOFAndBOJIngestion().fetch_policy_rate(as_of_datetime)
+            except Exception as exc:
+                jp_rate = {"status": "UNAVAILABLE", "value": None, "previous_value": None, "observation_date": None, "error": str(exc)}
+            raw_fred["JP_POLICY_RATE"] = jp_rate.get("value")
+            raw_fred["JP_POLICY_RATE_PREVIOUS"] = jp_rate.get("previous_value")
+            raw_fred["JP_POLICY_RATE_SOURCE_DATE"] = jp_rate.get("observation_date")
+            raw_fred.setdefault("data_quality", {})["jp_policy_rate"] = jp_rate
+
+            try:
+                snb_bundle = SwissSNBIngestion().fetch_snb_rates(as_of_datetime)
+                ch_rate = snb_bundle.get("policy_rate", {})
+            except Exception as exc:
+                ch_rate = {"status": "UNAVAILABLE", "value": None, "previous_value": None, "observation_date": None, "error": str(exc)}
+            raw_fred["CH_POLICY_RATE"] = ch_rate.get("value")
+            raw_fred["CH_POLICY_RATE_PREVIOUS"] = ch_rate.get("previous_value")
+            raw_fred["CH_POLICY_RATE_SOURCE_DATE"] = ch_rate.get("observation_date")
+            raw_fred.setdefault("data_quality", {})["ch_policy_rate"] = ch_rate
+
+            # Günlük ECB 10Y spot getirisi mevcutsa aylık OECD DE10Y serisinin yerine kullan
+            try:
+                ecb_10y = ECBDataIngestion().fetch_10y_yield(as_of_datetime)
+                if isinstance(ecb_10y.get("value"), (int, float)):
+                    raw_fred["DE10Y"] = float(ecb_10y["value"])
+                    raw_fred["DE10Y_4W_AGO"] = float(ecb_10y.get("month_ago") or ecb_10y["value"])
+                    if ecb_10y.get("observation_date"):
+                        raw_fred.setdefault("data_quality", {}).setdefault("observation_dates", {})["DE10Y"] = ecb_10y["observation_date"]
+                    raw_fred.setdefault("data_quality", {})["de10y_source"] = ecb_10y.get("source")
+            except Exception:
+                pass
+
         supplied_events = state.get("calendar_events") or []
         events_provided = bool(state.get("calendar_events_supplied", False)) or bool(supplied_events)
         events = list(supplied_events) if events_provided else asyncio.run(self.cal_ingest.fetch_latest_events())
@@ -96,6 +132,21 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
                 processed["crypto_rotation_raw_snapshot"] = {
                     "status": "UNAVAILABLE",
                     "errors": [str(rot_exc)],
+                }
+
+        # CFTC COT Kurumsal Pozisyonlanma & Kalabalıklaşma Radarı
+        if isinstance(raw_market.get("CFTC_COT_SNAPSHOT"), Mapping):
+            processed["cftc_cot_analysis"] = dict(raw_market["CFTC_COT_SNAPSHOT"])
+        elif as_of is None and type(self.market_ingest).__name__ == "MarketDataIngestion":
+            try:
+                processed["cftc_cot_analysis"] = CFTCCOTIngestion().fetch_cot_snapshot(as_of_datetime)
+            except Exception as cot_exc:
+                processed["cftc_cot_analysis"] = {
+                    "status": "UNAVAILABLE",
+                    "assets": {},
+                    "pair_crowding": {},
+                    "crowded_warnings": [],
+                    "error": str(cot_exc),
                 }
 
         fred_dq = raw_fred.get("data_quality", {})
@@ -147,7 +198,7 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
 
         evidence: Dict[str, Any] = {}
 
-        # XAUUSD: LONG_ONLY requires two independent supportive channels.
+        # XAUUSD: LONG_ONLY requires two independent supportive channels (avoid liquidity/NFCI double-counting).
         gold_short = bool(
             metrics.get("gold_fiscal_dominance", {})
             .get("gold_short_allowed", False)
@@ -158,22 +209,24 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
             (xau_bullish if float(real_yield) < 1.90 else xau_bearish).append(
                 f"real_yield={'supportive' if float(real_yield) < 1.90 else 'restrictive'}:{float(real_yield):.2f}%"
             )
-        if isinstance(dxy_delta_20d, (int, float)):
-            (xau_bullish if float(dxy_delta_20d) < -0.5 else xau_bearish if float(dxy_delta_20d) > 0.5 else []).append(
+        if isinstance(dxy_delta_20d, (int, float)) and abs(float(dxy_delta_20d)) > 0.5:
+            (xau_bullish if float(dxy_delta_20d) < -0.5 else xau_bearish).append(
                 f"DXY_20d={float(dxy_delta_20d):+.2f}%"
-            ) if abs(float(dxy_delta_20d)) > 0.5 else None
-        if isinstance(liquidity_delta, (int, float)):
-            (xau_bullish if float(liquidity_delta) > 0 else xau_bearish).append(
-                f"net_liquidity_4w={float(liquidity_delta):+.1f}B"
             )
-        if isinstance(nfci, (int, float)) and float(nfci) < 0:
+        if isinstance(liquidity_delta, (int, float)):
+            if float(liquidity_delta) > 0 and (not isinstance(nfci, (int, float)) or float(nfci) < 0):
+                nfci_tag = f",NFCI={float(nfci):+.2f}" if isinstance(nfci, (int, float)) else ""
+                xau_bullish.append(f"liquidity_and_nfci={float(liquidity_delta):+.1f}B{nfci_tag}")
+            elif float(liquidity_delta) < -20.0 or (isinstance(nfci, (int, float)) and float(nfci) > 0.10):
+                xau_bearish.append(f"liquidity_tightening={float(liquidity_delta):+.1f}B")
+        elif isinstance(nfci, (int, float)) and float(nfci) < 0:
             xau_bullish.append(f"NFCI={float(nfci):+.2f}")
         if bear_steepening:
             xau_bearish.append("bear_steepening")
         if isinstance(delta_10y_5d, (int, float)):
             if float(delta_10y_5d) >= 10.0:
                 xau_bearish.append(f"10Y_5d={float(delta_10y_5d):+.1f}bps")
-            elif float(delta_10y_5d) <= -5.0:
+            elif float(delta_10y_5d) <= -10.0:
                 xau_bullish.append(f"10Y_falling_5d={float(delta_10y_5d):+.1f}bps")
         xau_has_stress = bear_steepening or (isinstance(delta_10y_5d, (int, float)) and float(delta_10y_5d) >= 10.0)
         xau_liquidity_support = (
@@ -184,8 +237,9 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
 
         if gold_short:
             xau_base = "SHORT_ONLY"
-        elif len(xau_bullish) >= 2 and not xau_has_stress and (
-            not xau_bearish or xau_liquidity_support or xau_net_margin >= 1
+        elif not xau_has_stress and (
+            (len(xau_bullish) >= 2 and (not xau_bearish or xau_liquidity_support or xau_net_margin >= 1))
+            or (xau_liquidity_support and xau_net_margin >= 0)
         ):
             xau_base = "LONG_ONLY"
         else:
@@ -197,9 +251,7 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
             "minimum_for_long_only": 2,
         }
 
-        # BTC: Require at least two independent macro supports for LONG_ONLY.
-        # When real yields are >=1.90% structurally, allow net factor margin >= +1
-        # (e.g. 3 bullish vs 1 bearish) or strong liquidity support to unlock LONG_ONLY.
+        # BTC: Require at least two independent macro supports for LONG_ONLY (no liquidity/NFCI double-counting).
         btc_bullish = []
         btc_bearish = []
         if isinstance(real_yield, (int, float)):
@@ -212,10 +264,12 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
             elif float(dxy_delta_20d) > 0.5:
                 btc_bearish.append(f"DXY_20d:{float(dxy_delta_20d):+.2f}%")
         if isinstance(liquidity_delta, (int, float)):
-            (btc_bullish if float(liquidity_delta) > 0 else btc_bearish).append(
-                f"net_liquidity_4w:{float(liquidity_delta):+.1f}B"
-            )
-        if isinstance(nfci, (int, float)):
+            if float(liquidity_delta) > 0 and (not isinstance(nfci, (int, float)) or float(nfci) < 0):
+                nfci_tag = f",NFCI:{float(nfci):+.2f}" if isinstance(nfci, (int, float)) else ""
+                btc_bullish.append(f"liquidity_and_nfci:{float(liquidity_delta):+.1f}B{nfci_tag}")
+            elif float(liquidity_delta) < 0 or (isinstance(nfci, (int, float)) and float(nfci) > 0.10):
+                btc_bearish.append(f"liquidity_tightening:{float(liquidity_delta):+.1f}B")
+        elif isinstance(nfci, (int, float)):
             (btc_bullish if float(nfci) < 0 else btc_bearish).append(
                 f"NFCI:{float(nfci):+.2f}"
             )
@@ -224,7 +278,7 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
         if isinstance(delta_10y_5d, (int, float)):
             if float(delta_10y_5d) >= 10.0:
                 btc_bearish.append(f"10Y_5d:{float(delta_10y_5d):+.1f}bps")
-            elif float(delta_10y_5d) <= -5.0:
+            elif float(delta_10y_5d) <= -10.0:
                 btc_bullish.append(f"10Y_falling_5d:{float(delta_10y_5d):+.1f}bps")
         if isinstance(credit_stress, str) and "Distress" in credit_stress:
             btc_bearish.append("credit_distress")
@@ -249,8 +303,9 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
             len(btc_bearish) >= 3 and len(btc_bullish) == 0
         ):
             btc_base = "SHORT_ONLY"
-        elif len(btc_bullish) >= 2 and not has_severe_btc_risk and (
-            not btc_bearish or btc_liquidity_support or btc_net_margin >= 1
+        elif not has_severe_btc_risk and (
+            (len(btc_bullish) >= 2 and (not btc_bearish or btc_liquidity_support or btc_net_margin >= 1))
+            or (btc_liquidity_support and btc_net_margin >= 0)
         ):
             btc_base = "LONG_ONLY"
         else:
@@ -472,8 +527,11 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
                 reasons["SOL"] = str(sol_rot.get("rationale", "8-factor crypto rotation"))
 
         # Her varlık için deterministik kanaat/risk çarpanı (NEUTRAL_RANGE = 0.50x, Yönlü = 1.00x / 1.15x)
+        # CFTC COT aşırı kalabalıklaşma (|Z| >= 2.0) varsa kalabalık tarafa açılan işlem riskini %25 törpüle.
         conviction_multipliers: Dict[str, float] = {}
         cont_scores = cross_analysis.get("continuous_currency_scores", {}) or {}
+        cot_panel = metrics.get("cftc_cot_analysis", {}) or {}
+        pair_crowding = cot_panel.get("pair_crowding", {}) if isinstance(cot_panel, Mapping) else {}
         for symbol, gate_val in resolved.items():
             ev_item = evidence.get(symbol, {})
             if isinstance(ev_item, Mapping) and ("bullish_factors" in ev_item or "bearish_factors" in ev_item):
@@ -485,7 +543,15 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
                 s_cnt = 0
             else:
                 b_cnt, s_cnt = 1, 0
-            conviction_multipliers[symbol] = compute_net_macro_conviction(b_cnt, s_cnt, gate_val)
+            mult = compute_net_macro_conviction(b_cnt, s_cnt, gate_val)
+            crowd = pair_crowding.get(symbol)
+            if isinstance(crowd, Mapping) and mult > 0.0:
+                c_state = str(crowd.get("crowding_state", ""))
+                if (gate_val == "LONG_ONLY" and c_state == "EXTREME_LONG_CROWDING") or (
+                    gate_val == "SHORT_ONLY" and c_state == "EXTREME_SHORT_CROWDING"
+                ):
+                    mult = round(mult * 0.75, 3)
+            conviction_multipliers[symbol] = mult
 
         return {
             "execution_bias_gates": resolved,
@@ -553,6 +619,9 @@ class MacroWorkflowEngine(_LegacyMacroWorkflowEngine):
             "horizon_this_month": final_dict.get("horizon_this_month", ""),
             "economic_regime_snapshot": metrics.get("economic_regime_snapshot", {}),
             "policy_expectations": metrics.get("policy_expectations", {}),
+            "bond_volatility_analysis": metrics.get("bond_volatility_analysis", {}),
+            "surprise_momentum": metrics.get("surprise_momentum", {}),
+            "cftc_cot_analysis": metrics.get("cftc_cot_analysis", {}),
             "data_quality": metrics.get("data_quality", {}),
         }
         save_macro_gate_atomic(payload, BIAS_GATE_FILE)

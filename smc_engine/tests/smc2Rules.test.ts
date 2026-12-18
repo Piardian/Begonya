@@ -90,19 +90,19 @@ describe('SMC Engine 2.0 Hardening Rules (Benchmark Driven)', () => {
       delete process.env.ENABLE_DISTANCE_FILTER;
     });
 
-    it('should block Forex pairs when distance > 35 pips', () => {
-      expect(isDistanceExcessive('EURUSD', 1.0550, 1.0500, 1.0510)).toBe(true);
-      expect(isDistanceExcessive('EURUSD', 1.0520, 1.0500, 1.0510)).toBe(false);
+    it('should block Forex pairs when distance > 50 pips', () => {
+      expect(isDistanceExcessive('EURUSD', 1.0565, 1.0500, 1.0510)).toBe(true);
+      expect(isDistanceExcessive('EURUSD', 1.0545, 1.0500, 1.0510)).toBe(false);
     });
 
-    it('should block Forex JPY pairs when distance > 50 points/pips', () => {
+    it('should block Forex JPY pairs when distance > 75 points/pips', () => {
       expect(isDistanceExcessive('CHFJPY', 192.807, 195.412, 195.508)).toBe(true);
       expect(isDistanceExcessive('CHFJPY', 193.600, 193.300, 193.400)).toBe(false);
     });
 
-    it('should block Crypto when percentage distance > 1.5%', () => {
+    it('should block Crypto when percentage distance > 2.2%', () => {
       expect(isDistanceExcessive('BTCUSD', 62000, 60000, 60200)).toBe(true);
-      expect(isDistanceExcessive('BTCUSD', 60500, 60000, 60200)).toBe(false);
+      expect(isDistanceExcessive('BTCUSD', 61200, 60000, 60200)).toBe(false);
     });
   });
 

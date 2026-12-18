@@ -1026,7 +1026,12 @@ export function runPipeline(
         );
         continue;
       }
-      if (gradeResult.totalScore < 7) {
+      const hasHighQualityFvgCatalyst =
+        gradeResult.breakdown.displacement >= 2 ||
+        gradeResult.breakdown.sweep >= 2 ||
+        modelState.triggeringSweep !== null;
+      const minFvgConvictionScore = hasHighQualityFvgCatalyst ? 6 : 7;
+      if (gradeResult.totalScore < minFvgConvictionScore) {
         reject('fvg_low_conviction_score');
         observePoiLifecycle(
           'FVG',
@@ -1381,13 +1386,13 @@ export function isDistanceExcessive(
   const distInfo = calculateDistance(symbol, currentPrice, zoneLow, zoneHigh);
   const assetClass = detectAssetClass(symbol);
   if (assetClass === 'FOREX') {
-    return distInfo.distanceUnits > 35;
-  }
-  if (assetClass === 'FOREX_JPY') {
     return distInfo.distanceUnits > 50;
   }
+  if (assetClass === 'FOREX_JPY') {
+    return distInfo.distanceUnits > 75;
+  }
   // CRYPTO, COMMODITY, INDEX
-  return distInfo.percentDistance > 1.5;
+  return distInfo.percentDistance > 2.2;
 }
 
 function distanceToZonePips(symbol: string, currentPrice: number, low: number, high: number): number {

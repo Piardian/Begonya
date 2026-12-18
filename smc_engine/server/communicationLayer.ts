@@ -153,8 +153,11 @@ function buildSections(
     candidate.bias1H === 'bearish' &&
     ['NZDUSD', 'EURUSD', 'USDCHF', 'CHFJPY', 'XAUUSD', 'GBPUSD'].includes(upperSymbol);
 
+  const oppositePd = candidate.tradeDirection === 'long' ? 'premium' : 'discount';
+  const hasHtfPdPullbackCaution = candidate.pd4H === oppositePd || candidate.pd1H === oppositePd;
+
   let recommendedRisk = 'Defansif Risk (%0.5R)';
-  if (!isHighKinetic && !isChoch && !isVolatileOrCross) {
+  if (!isHighKinetic && !isChoch && !isVolatileOrCross && !hasHtfPdPullbackCaution) {
     if (isLeader) {
       recommendedRisk = 'Tam Risk (%1.0R)';
     } else if (isMajorBearishTrend) {

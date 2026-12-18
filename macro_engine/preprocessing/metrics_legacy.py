@@ -272,18 +272,64 @@ class MacroMetricsCalculator:
         # 2. Reel Getiri (Öncelik: FRED DFII10 Doğrudan TIPS Oranı)
         real_yield_info = self.calculate_real_yield(us10y, dfii10_tips=dfii10, breakeven_10y=t10yie)
 
-        # 3. Bakır / Altın Rasyosu ve 4 Haftalık Momentum Deltası (Δ%)
+        # 3. Bakır / Altın Rasyosu, Yalın Bakır ve Çin (USDCNH) Çapraz Doğrulaması
         current_ratio = round((copper / gold) * 1000, 3) if gold else 1.50
         gold_month_ago = market_data.get("GOLD", {}).get("month_ago", gold)
         copper_month_ago = market_data.get("COPPER", {}).get("month_ago", copper)
         prev_ratio = round((copper_month_ago / gold_month_ago) * 1000, 3) if gold_month_ago else current_ratio
         ratio_delta_4w_pct = round(((current_ratio - prev_ratio) / prev_ratio) * 100, 2) if prev_ratio else 0.0
 
+        copper_roc_4w_pct = round(((copper - copper_month_ago) / copper_month_ago) * 100, 2) if copper_month_ago else 0.0
+        gold_roc_4w_pct = round(((gold - gold_month_ago) / gold_month_ago) * 100, 2) if gold_month_ago else 0.0
+        usdcnh_data = market_data.get("USDCNH", {})
+        usdcnh_val = usdcnh_data.get("value") if isinstance(usdcnh_data, dict) else None
+        usdcnh_roc_4w_pct = usdcnh_data.get("change_pct_4w") if isinstance(usdcnh_data, dict) else None
+        iron_ore_roc_check = market_data.get("IRON_ORE", {}).get("change_pct_4w", 0.0) if isinstance(market_data.get("IRON_ORE"), dict) else 0.0
+
+        china_weakening = isinstance(usdcnh_roc_4w_pct, (int, float)) and float(usdcnh_roc_4w_pct) > 0.8
+        china_strengthening = isinstance(usdcnh_roc_4w_pct, (int, float)) and float(usdcnh_roc_4w_pct) < -0.8
+        china_impulse_state = (
+            "Çin/Yuan Baskı Altında (Sanayi Talebi Zayıf)"
+            if china_weakening
+            else "Çin/Yuan Güçleniyor (Teşvik / Talep Destekleyici)"
+            if china_strengthening
+            else "Çin/Yuan Dengeli"
+            if usdcnh_val is not None
+            else "Veri Yok"
+        )
+
+        # Altın tek başına merkez bankası/jeopolitik alımla ralli yaparken Bakır düşmüyorsa ve Çin/Demir zayıflamıyorsa
+        # Bakır/Altın düşüşü sahte bir sanayi daralması sinyali üretmemelidir.
+        is_gold_monetary_distortion = (
+            ratio_delta_4w_pct < -2.0
+            and copper_roc_4w_pct >= 0.0
+            and gold_roc_4w_pct >= 2.0
+            and not china_weakening
+            and float(iron_ore_roc_check or 0.0) > -2.0
+        )
+        confirmed_mfg_slowdown = (ratio_delta_4w_pct < -2.0) and not is_gold_monetary_distortion
+
+        if ratio_delta_4w_pct > 2.0:
+            cg_signal = "Büyüme İvmeleniyor (İmalat Talebi Güçlü)"
+        elif is_gold_monetary_distortion:
+            cg_signal = "Altın Parasal Rallisi (Bakır Dirençli — Sanayi Daralması Değil)"
+        elif confirmed_mfg_slowdown:
+            cg_signal = "Büyüme Yavaşlıyor (Teyitli Sanayi Soğuması & Altına Kaçış)"
+        else:
+            cg_signal = "Nötr / Yatay"
+
         copper_gold_analysis = {
             "current_ratio": current_ratio,
             "ratio_4w_ago": prev_ratio,
             "delta_4w_pct": ratio_delta_4w_pct,
-            "momentum_signal": "Büyüme İvmeleniyor (İmalat Talebi)" if ratio_delta_4w_pct > 2.0 else "Büyüme Yavaşlıyor (Altına Kaçış)" if ratio_delta_4w_pct < -2.0 else "Nötr / Yatay"
+            "copper_roc_4w_pct": copper_roc_4w_pct,
+            "gold_roc_4w_pct": gold_roc_4w_pct,
+            "usdcnh_level": usdcnh_val,
+            "usdcnh_roc_4w_pct": usdcnh_roc_4w_pct,
+            "china_impulse_state": china_impulse_state,
+            "is_gold_monetary_distortion": is_gold_monetary_distortion,
+            "confirmed_mfg_slowdown": confirmed_mfg_slowdown,
+            "momentum_signal": cg_signal,
         }
 
         # 4. 5 Günlük DXY x Brent Korelasyonu
@@ -430,7 +476,7 @@ class MacroMetricsCalculator:
 
         enter_level = HYSTERESIS_CONFIG.get("BRENT_ENERGY_PENALTY_ENTER", 85.0)
         exit_level = HYSTERESIS_CONFIG.get("BRENT_ENERGY_PENALTY_EXIT", 81.0)
-        is_global_mfg_slowing = ratio_delta_4w_pct < -2.0
+        is_global_mfg_slowing = confirmed_mfg_slowdown
 
         if prev_energy_penalty:
             # Zaten aktifse, ancak petrol çıkış seviyesinin (<$81) altına inerse ceza kalkar (~%5 histeresis bandı)
@@ -502,6 +548,32 @@ class MacroMetricsCalculator:
         vix_delta_1d_pct = vix_data.get("change_pct", 0.0)
         vix_delta_5d_pct = vix_data.get("change_pct_5d", 0.0)
 
+        move_data = market_data.get("MOVE", {}) if isinstance(market_data.get("MOVE"), dict) else {}
+        move_val = move_data.get("value")
+        move_delta_1d_pct = move_data.get("change_pct", 0.0) if move_val is not None else None
+        move_delta_5d_pct = move_data.get("change_pct_5d", 0.0) if move_val is not None else None
+        move_pct_60d = move_data.get("pct_rank_60d", 50.0) if move_val is not None else None
+        if isinstance(move_val, (int, float)):
+            if float(move_val) >= 135.0:
+                move_regime = "Hazine Likidite Şoku (Kritik Tahvil Stresi)"
+            elif float(move_val) >= 120.0:
+                move_regime = "Yüksek Tahvil Oynaklığı (Repo/Teminat Baskısı)"
+            elif float(move_val) >= 100.0:
+                move_regime = "Temkinli Tahvil Oynaklığı"
+            else:
+                move_regime = "Sakin Tahvil Piyasası (Düşük MOVE)"
+        else:
+            move_regime = "Veri Yok"
+
+        bond_volatility_analysis = {
+            "status": "AVAILABLE" if isinstance(move_val, (int, float)) else "UNAVAILABLE",
+            "move_level": move_val,
+            "move_delta_1d_pct": move_delta_1d_pct,
+            "move_delta_5d_pct": move_delta_5d_pct,
+            "move_pct_60d": move_pct_60d,
+            "regime": move_regime,
+        }
+
         brent_delta_1d_pct = brent_data.get("change_pct", 0.0)
         brent_delta_5d_pct = brent_data.get("change_pct_5d", 0.0)
 
@@ -510,25 +582,32 @@ class MacroMetricsCalculator:
             fast_stress_triggers.append(f"HYG/LQD Canlı Kredi Makası Bozuldu (1G: %{hyg_lqd_delta_1d_pct}, 5G: %{hyg_lqd_delta_5d_pct})")
         if vix_val > 22.0 or vix_delta_1d_pct > 15.0:
             fast_stress_triggers.append(f"VIX Oynaklık Patlaması (Seviye: {vix_val:.1f}, 1G Sıçrama: %{vix_delta_1d_pct:+.1f})")
+        if isinstance(move_val, (int, float)) and (
+            float(move_val) >= 125.0 or (float(move_val) >= 115.0 and float(move_delta_1d_pct or 0.0) > 12.0)
+        ):
+            fast_stress_triggers.append(f"MOVE Tahvil Oynaklığı Sıçraması (Seviye: {float(move_val):.1f}, 1G: %{float(move_delta_1d_pct or 0.0):+.1f})")
         if brent_delta_1d_pct > 4.0 or brent_delta_5d_pct > 8.0:
             fast_stress_triggers.append(f"Brent Ani Emtia Şoku (1G Sıçrama: %{brent_delta_1d_pct:+.1f}, 5G: %{brent_delta_5d_pct:+.1f})")
 
         # A single VIX percentage jump from a low base is not sufficient to
-        # declare systemic stress. Require either an extreme absolute VIX level
+        # declare systemic stress. Require either an extreme absolute VIX/MOVE level
         # or confirmation from at least two independent stress channels.
-        fast_stress_override = (vix_val >= 25.0) or (len(fast_stress_triggers) >= 2)
+        move_extreme = isinstance(move_val, (int, float)) and float(move_val) >= 140.0
+        fast_stress_override = (vix_val >= 25.0) or move_extreme or (len(fast_stress_triggers) >= 2)
 
         t0_fast_stress_analysis = {
             "fast_stress_override": fast_stress_override,
             "triggers": fast_stress_triggers,
             "trigger_count": len(fast_stress_triggers),
-            "confirmation_rule": "VIX>=25 alone OR >=2 independent stress triggers",
+            "confirmation_rule": "VIX>=25 or MOVE>=140 alone OR >=2 independent stress triggers",
             "hyg_lqd_ratio": current_hyg_lqd,
             "hyg_lqd_delta_1d_pct": hyg_lqd_delta_1d_pct,
             "hyg_lqd_delta_5d_pct": hyg_lqd_delta_5d_pct,
             "vix_level": vix_val,
             "vix_delta_1d_pct": vix_delta_1d_pct,
             "vix_delta_5d_pct": vix_delta_5d_pct,
+            "move_level": move_val,
+            "move_delta_1d_pct": move_delta_1d_pct,
             "brent_delta_1d_pct": brent_delta_1d_pct,
             "warning": (
                 "⚠️ [T-0 FAST STRESS OVERRIDE AKTİF] Canlı piyasada anlık stres şoku tespit edildi! "
@@ -729,6 +808,15 @@ class MacroMetricsCalculator:
         delta_au_nz_spread_5d = round(au_nz_spread_2y - prev_au_nz_5d, 1)
 
         # Seans Uyuşmazlığı & Gürültü Filtresi (Anti-Flickering / Hysteresis Bandı)
+        # AU02Y/NZ02Y aylık OECD verisi ise 5 günlük spread değişimi hesaplanamaz (0.0 tutulur).
+        au_is_daily = bool(au02y_data.get("is_daily_yield", True)) and "IRSTCI01AUM156N" not in str(au02y_data.get("source", ""))
+        nz_is_daily = bool(nz02y_data.get("is_daily_yield", True)) and "IR3TIB01NZM156N" not in str(nz02y_data.get("source", ""))
+        if not au_is_daily:
+            delta_au_us_spread_5d = 0.0
+            delta_au_ca_spread_5d = 0.0
+        if not (au_is_daily and nz_is_daily):
+            delta_au_nz_spread_5d = 0.0
+
         desync_noise = HYSTERESIS_CONFIG.get("SPREAD_DESYNC_NOISE_BPS", 3.0)
         def _filter_spread_noise(delta_bps: float) -> float:
             return delta_bps if abs(delta_bps) >= desync_noise else 0.0
@@ -802,16 +890,39 @@ class MacroMetricsCalculator:
             "summary": "GDT süt ihalesi ve AU-NZ faiz avantajı lehte" if nzd_score > 0 else ("Süt fiyatları veya faiz dezavantajı aleyhte" if nzd_score < 0 else "Dengeli NZD")
         }
 
-        # 4. JPY (Japon Yeni)
-        jpy_yield = 1 if delta_02y_5d_bps < -5.0 else (-1 if delta_02y_5d_bps > 5.0 else 0) # ABD 2Y düşerse Carry çözülür, JPY güçlenir
-        jpy_safehaven = 1 if (vix_val >= 22.0 or vix_pct_60d >= 70.0 or fast_stress_override) else (-1 if vix_val < 17.0 else 0)
+        # 4. JPY (Japon Yeni - Çift Bacaklı JGB Getirisi + ABD 2Y + MOVE/VIX Güvenli Liman)
+        jp02y_data = market_data.get("JP02Y", {}) if isinstance(market_data.get("JP02Y"), dict) else {}
+        jp10y_data = market_data.get("JP10Y", {}) if isinstance(market_data.get("JP10Y"), dict) else {}
+        jp02y_val = jp02y_data.get("value")
+        jp10y_val = jp10y_data.get("value")
+        move_stress_safe = isinstance(move_val, (int, float)) and float(move_val) >= 120.0
+
+        if isinstance(jp02y_val, (int, float)):
+            jp02y_5d = float(jp02y_data.get("val_5d_ago", jp02y_val))
+            jp_us_spread_2y = round((float(jp02y_val) - us02y) * 100, 1)
+            prev_jp_us_5d = round((jp02y_5d - u02_5d) * 100, 1)
+            delta_jp_us_spread_5d = round(jp_us_spread_2y - prev_jp_us_5d, 1)
+            sig_delta_jp_us = _filter_spread_noise(delta_jp_us_spread_5d)
+            jpy_yield = 1 if sig_delta_jp_us >= 5.0 else (-1 if sig_delta_jp_us <= -5.0 else 0)
+            jpy_yield_text = f"JP-US 2Y Spread Delta: {sig_delta_jp_us:+.1f} bps (JGB2Y %{float(jp02y_val):.2f} | {jpy_yield:+d})"
+            jpy_yield_cont = math.tanh(sig_delta_jp_us / 8.0)
+        else:
+            jp_us_spread_2y = None
+            delta_jp_us_spread_5d = None
+            sig_delta_jp_us = round(-delta_02y_5d_bps, 1)
+            jpy_yield = 1 if delta_02y_5d_bps < -5.0 else (-1 if delta_02y_5d_bps > 5.0 else 0)
+            jpy_yield_text = f"US 2Y Faiz Yeniden Fiyatlama: {delta_02y_5d_bps:+.1f} bps ({jpy_yield:+d})"
+            jpy_yield_cont = math.tanh(-delta_02y_5d_bps / 8.0)
+
+        jp_us_spread_10y = round((float(jp10y_val) - us10y) * 100, 1) if isinstance(jp10y_val, (int, float)) else None
+        jpy_safehaven = 1 if (vix_val >= 22.0 or vix_pct_60d >= 70.0 or fast_stress_override or move_stress_safe) else (-1 if vix_val < 17.0 else 0)
         jpy_score = 1 if (jpy_yield > 0 or jpy_safehaven > 0) else (-1 if (jpy_yield < 0 and jpy_safehaven < 0) else 0)
         cross_currency_breakdown["JPY"] = {
             "score": jpy_score,
-            "yield_factor": f"US 2Y Faiz Yeniden Fiyatlama: {delta_02y_5d_bps:+.1f} bps ({jpy_yield:+d})",
-            "safe_haven_factor": f"Güvenli Liman Talebi / VIX {vix_val:.1f} ({jpy_safehaven:+d})",
+            "yield_factor": jpy_yield_text,
+            "safe_haven_factor": f"Güvenli Liman Talebi / VIX {vix_val:.1f}" + (f" & MOVE {float(move_val):.1f}" if isinstance(move_val, (int, float)) else "") + f" ({jpy_safehaven:+d})",
             "risk_factor": f"Carry Trade İştahı ({'Açık (JPY Zayıf)' if jpy_safehaven < 0 else 'Kapalı (JPY Güçlü)'})",
-            "summary": "Carry çözülmesi ve güvenli liman girişi" if jpy_score > 0 else ("Taşıma getirisi faiz dezavantajı (Carry açığı)" if jpy_score < 0 else "Dengeli JPY")
+            "summary": "BOJ yakınsaması veya güvenli liman girişi" if jpy_score > 0 else ("Taşıma getirisi faiz dezavantajı (Carry açığı)" if jpy_score < 0 else "Dengeli JPY")
         }
 
         # 5. EUR (Euro)
@@ -838,45 +949,68 @@ class MacroMetricsCalculator:
             "summary": "Gilt faiz momentumu güçlü" if gbp_score > 0 else ("BOE faiz indirimi veya faiz erozyonu aleyhte" if gbp_score < 0 else "Dengeli GBP")
         }
 
-        # 7. USD (Amerikan Doları)
+        # 7. USD (Amerikan Doları - 2Y Getiri + 5G/20G DXY Momentum + Fed Eğrisi)
+        dxy_5d_chg = float(dxy_data.get("change_pct_5d", 0) or 0.0)
         usd_yield = 1 if delta_02y_5d_bps >= 5.0 else (-1 if delta_02y_5d_bps <= -5.0 else 0)
-        usd_momentum = 1 if dxy_data.get("change_pct_5d", 0) > 0.4 else (-1 if dxy_data.get("change_pct_5d", 0) < -0.4 else 0)
-        usd_score = 1 if (usd_yield > 0 or usd_momentum > 0) else (-1 if (usd_yield < 0 or usd_momentum < 0) else 0)
+        usd_momentum_5d = 1 if dxy_5d_chg > 0.4 else (-1 if dxy_5d_chg < -0.4 else 0)
+        usd_momentum_20d = 1 if dxy_delta_20d_pct >= 0.8 else (-1 if dxy_delta_20d_pct <= -0.8 else 0)
+        usd_net_votes = usd_yield + usd_momentum_5d + usd_momentum_20d
+        usd_score = 1 if usd_net_votes >= 1 else (-1 if usd_net_votes <= -1 else 0)
         cross_currency_breakdown["USD"] = {
             "score": usd_score,
-            "yield_factor": f"US 2Y Değişim: {delta_02y_5d_bps:+.1f} bps ({usd_yield:+d})",
-            "commodity_factor": f"DXY 5G Momentum: {dxy_data.get('change_pct_5d', 0):+.2f}% ({usd_momentum:+d})",
+            "yield_factor": f"US 2Y Değişim (5G): {delta_02y_5d_bps:+.1f} bps ({usd_yield:+d})",
+            "commodity_factor": f"DXY 5G: {dxy_5d_chg:+.2f}% ({usd_momentum_5d:+d}) | DXY 20G: {dxy_delta_20d_pct:+.2f}% ({usd_momentum_20d:+d})",
             "risk_factor": f"Küresel Likidite ve US Exceptionalism",
-            "summary": "Güçlü Dolar (Getiri ve DXY ivmesi lehte)" if usd_score > 0 else ("Zayıf Dolar (Getiri erozyonu veya gevşeme)" if usd_score < 0 else "Nötr USD")
+            "summary": "Güçlü Dolar (Getiri ve DXY trendi lehte)" if usd_score > 0 else ("Zayıf Dolar (Getiri ve DXY trendi aleyhte)" if usd_score < 0 else "Dengeli / Karma USD")
         }
 
-        # 8. CHF (İsviçre Frangı)
+        # 8. CHF (İsviçre Frangı - Çift Bacaklı SNB SARON + Altın + MOVE/VIX Güvenli Liman)
         gold_data = market_data.get("GOLD", {})
-        chf_safehaven = 1 if (fast_stress_override or vix_val >= 22.0 or vix_pct_60d >= 70.0) else (-1 if vix_val < 17.0 else 0)
+        ch_saron_data = market_data.get("CH_SARON", {}) if isinstance(market_data.get("CH_SARON"), dict) else {}
+        ch_saron_val = ch_saron_data.get("value")
+        if isinstance(ch_saron_val, (int, float)):
+            ch_saron_5d = float(ch_saron_data.get("val_5d_ago", ch_saron_val))
+            ch_us_spread_2y = round((float(ch_saron_val) - us02y) * 100, 1)
+            prev_ch_us_5d = round((ch_saron_5d - u02_5d) * 100, 1)
+            delta_ch_us_spread_5d = round(ch_us_spread_2y - prev_ch_us_5d, 1)
+            sig_delta_ch_us = _filter_spread_noise(delta_ch_us_spread_5d)
+            chf_yield = 1 if sig_delta_ch_us >= 5.0 else (-1 if sig_delta_ch_us <= -5.0 else 0)
+            chf_yield_text = f"CH-US Faiz Farkı İvmesi: {sig_delta_ch_us:+.1f} bps (SARON %{float(ch_saron_val):.2f} | {chf_yield:+d})"
+            chf_yield_cont = 0.45 * math.tanh(sig_delta_ch_us / 8.0)
+        else:
+            ch_us_spread_2y = None
+            delta_ch_us_spread_5d = None
+            sig_delta_ch_us = 0.0
+            chf_yield = 0
+            chf_yield_text = None
+            chf_yield_cont = 0.0
+
+        chf_safehaven = 1 if (fast_stress_override or vix_val >= 22.0 or vix_pct_60d >= 70.0 or move_stress_safe) else (-1 if vix_val < 17.0 else 0)
         gold_support = 1 if gold_data.get("change_pct_5d", 0) > 1.0 else 0
-        chf_score = 1 if (chf_safehaven > 0 or (fast_stress_override and gold_support > 0)) else (-1 if (chf_safehaven < 0 and not fast_stress_override) else 0)
+        chf_score = 1 if (chf_safehaven > 0 or chf_yield > 0 or (fast_stress_override and gold_support > 0)) else (-1 if (chf_safehaven < 0 and chf_yield <= 0 and not fast_stress_override) else 0)
         cross_currency_breakdown["CHF"] = {
             "score": chf_score,
-            "yield_factor": f"SNB Faiz Farkı (Düşük Politika Faizi Dezavantajı: {'Aktif' if chf_safehaven < 0 else 'Savunmada'})",
+            "yield_factor": chf_yield_text or f"SNB Faiz Farkı (Düşük Politika Faizi Dezavantajı: {'Aktif' if chf_safehaven < 0 else 'Savunmada'})",
             "commodity_factor": f"Altın Desteği: {gold_data.get('change_pct_5d', 0):+.2f}% 5G ({gold_support:+d})",
-            "risk_factor": f"Güvenli Liman Talebi / VIX {vix_val:.1f} ({chf_safehaven:+d})",
-            "summary": "Sistemik stres ve güvenli liman alımları" if chf_score > 0 else ("Düşük oynaklıkta SNB faiz dezavantajı (Zayıf CHF)" if chf_score < 0 else "Dengeli CHF")
+            "risk_factor": f"Güvenli Liman Talebi / VIX {vix_val:.1f}" + (f" & MOVE {float(move_val):.1f}" if isinstance(move_val, (int, float)) else "") + f" ({chf_safehaven:+d})",
+            "summary": "SNB faiz yakınsaması veya güvenli liman alımları" if chf_score > 0 else ("Düşük oynaklıkta SNB faiz dezavantajı (Zayıf CHF)" if chf_score < 0 else "Dengeli CHF")
         }
 
         # D) Sürekli (Continuous) Göreli Değer Puanları + Sentetik Çapraz & Majör Kur Kapıları
-        # [-1, 0, +1] tam sayı basamaklarının yanında tahvil spread büyüklüğü (bps), emtia RoC ve VIX'i
+        # [-1, 0, +1] tam sayı basamaklarının yanında tahvil spread büyüklüğü (bps), emtia RoC ve VIX/MOVE'u
         # sürekli (tanh) ölçekte puanlar; böylece iki faktörlü güçlü ayrışmalarda basamak kaybı önlenir.
         risk_appetite_cont = math.tanh((18.0 - float(vix_val)) / 6.0)
-        safehaven_cont = math.tanh((float(vix_val) - 19.5) / 5.0) + (0.6 if fast_stress_override else 0.0)
+        move_cont_boost = 0.35 * math.tanh((float(move_val) - 110.0) / 15.0) if isinstance(move_val, (int, float)) else 0.0
+        safehaven_cont = math.tanh((float(vix_val) - 19.5) / 5.0) + (0.6 if fast_stress_override else 0.0) + max(0.0, move_cont_boost)
         continuous_currency_scores = {
             "CAD": round(math.tanh(sig_delta_ca_us / 10.0) + 0.7 * math.tanh(brent_roc_20d / 5.0) + 0.3 * risk_appetite_cont, 3),
             "AUD": round(math.tanh(sig_delta_au_us / 10.0) + 0.5 * math.tanh((ratio_delta_4w_pct + iron_ore_roc_20d / 2.0) / 4.0) + 0.3 * risk_appetite_cont, 3),
             "NZD": round(math.tanh(-sig_delta_au_nz / 10.0) + 0.6 * math.tanh(dairy_roc_20d / 4.0) + 0.3 * risk_appetite_cont, 3),
-            "JPY": round(math.tanh(-delta_02y_5d_bps / 8.0) + 0.8 * safehaven_cont, 3),
+            "JPY": round(jpy_yield_cont + 0.8 * safehaven_cont, 3),
             "EUR": round((-1.2 if eurusd_energy_penalty else 0.0) + math.tanh(sig_delta_de_us / 10.0), 3),
             "GBP": round(math.tanh(sig_delta_gb_us / 10.0) + 0.25 * risk_appetite_cont, 3),
-            "USD": round(math.tanh(delta_02y_5d_bps / 8.0) + 0.8 * math.tanh(float(dxy_data.get("change_pct_5d", 0) or 0.0) / 0.8), 3),
-            "CHF": round(0.9 * safehaven_cont + 0.3 * math.tanh(float(gold_data.get("change_pct_5d", 0) or 0.0) / 1.5), 3),
+            "USD": round(math.tanh(delta_02y_5d_bps / 8.0) + 0.5 * math.tanh(dxy_5d_chg / 0.8) + 0.6 * math.tanh(dxy_delta_20d_pct / 1.5), 3),
+            "CHF": round(chf_yield_cont + 0.9 * safehaven_cont + 0.3 * math.tanh(float(gold_data.get("change_pct_5d", 0) or 0.0) / 1.5), 3),
         }
         for _cur_k, _cont_v in continuous_currency_scores.items():
             if _cur_k in cross_currency_breakdown:
@@ -995,7 +1129,8 @@ class MacroMetricsCalculator:
 
         cross_pairs_analysis = {
             "sovereign_yields": {
-                "US02Y": us02y, "CA02Y": ca02y, "DE02Y": de02y, "GB02Y": gb02y, "AU02Y": au02y, "NZ02Y": nz02y
+                "US02Y": us02y, "CA02Y": ca02y, "DE02Y": de02y, "GB02Y": gb02y, "AU02Y": au02y, "NZ02Y": nz02y,
+                "JP02Y": jp02y_val, "JP10Y": jp10y_val, "CH_SARON": ch_saron_val,
             },
             "yield_spreads_bps": {
                 "CA_US_2Y": ca_us_spread_2y, "delta_CA_US_5d": delta_ca_us_spread_5d, "sig_delta_CA_US": sig_delta_ca_us,
@@ -1004,6 +1139,8 @@ class MacroMetricsCalculator:
                 "AU_US_2Y": au_us_spread_2y, "delta_AU_US_5d": delta_au_us_spread_5d, "sig_delta_AU_US": sig_delta_au_us,
                 "AU_CA_2Y": au_ca_spread_2y, "delta_AU_CA_5d": delta_au_ca_spread_5d, "sig_delta_AU_CA": sig_delta_au_ca,
                 "AU_NZ_2Y": au_nz_spread_2y, "delta_AU_NZ_5d": delta_au_nz_spread_5d, "sig_delta_AU_NZ": sig_delta_au_nz,
+                "JP_US_2Y": jp_us_spread_2y, "delta_JP_US_5d": delta_jp_us_spread_5d, "JP_US_10Y": jp_us_spread_10y,
+                "CH_US_2Y": ch_us_spread_2y, "delta_CH_US_5d": delta_ch_us_spread_5d,
             },
             "commodity_rocs": {
                 "brent_roc_20d": brent_roc_20d,
@@ -1082,6 +1219,7 @@ class MacroMetricsCalculator:
             "terms_of_trade_energy_analysis": terms_of_trade_energy_analysis,
             "transatlantic_analysis": transatlantic_analysis,
             "t0_fast_stress_analysis": t0_fast_stress_analysis,
+            "bond_volatility_analysis": bond_volatility_analysis,
             "btc_decoupling_analysis": btc_decoupling_analysis,
             "cross_pairs_analysis": cross_pairs_analysis,
             "equity_short_regime": equity_short_regime,

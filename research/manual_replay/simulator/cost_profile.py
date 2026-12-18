@@ -62,11 +62,15 @@ DEFAULT_COST_PROFILES: Dict[str, CostProfile] = {
     "BTCUSD": CostProfile(symbol="BTCUSD", spread_pips=15.0, pip_size=1.0, commission_per_lot_usd=10.0, slippage_pips=2.0, lot_size=1.0),
     "ETHUSD": CostProfile(symbol="ETHUSD", spread_pips=1.5, pip_size=0.1, commission_per_lot_usd=5.0, slippage_pips=0.5, lot_size=10.0),
     "SOLUSD": CostProfile(symbol="SOLUSD", spread_pips=0.2, pip_size=0.01, commission_per_lot_usd=2.0, slippage_pips=0.1, lot_size=100.0),
+    "NAS100": CostProfile(symbol="NAS100", spread_pips=1.75, pip_size=1.0, commission_per_lot_usd=0.0, slippage_pips=0.5, lot_size=1.0),
+    "MNQ": CostProfile(symbol="MNQ", spread_pips=1.75, pip_size=1.0, commission_per_lot_usd=0.0, slippage_pips=0.5, lot_size=2.0),
 }
 
 
 def get_cost_profile(symbol: str) -> CostProfile:
     sym = symbol.replace("/", "").replace("-", "").upper()
+    if sym.startswith("BLIND_NAS100") or sym.startswith("BLINDNAS100"):
+        return DEFAULT_COST_PROFILES["NAS100"]
     return DEFAULT_COST_PROFILES.get(
         sym,
         CostProfile(symbol=sym, spread_pips=1.5, pip_size=0.0001, commission_per_lot_usd=7.0, slippage_pips=0.5),

@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 from config import BIAS_GATE_FILE
-from core.deterministic_controls import event_freeze_status, normalize_calendar_event, signed_surprise_zscore, validate_freshness, validate_numeric_range
+from core.deterministic_controls import calculate_surprise_momentum, event_freeze_status, normalize_calendar_event, signed_surprise_zscore, validate_freshness, validate_numeric_range
 from data_quality import (
     DataUnavailableError,
     RELATIVE_VALUE_MARKET_FIELDS,
@@ -39,11 +39,11 @@ class MacroMetricsCalculator(_LegacyMacroMetricsCalculator):
     # WTREGEN is FRED's weekly, Wednesday-ending Treasury General Account
     # series. Treating it as daily incorrectly rejects legitimate 5-7 day gaps
     # between observations. Keep the weekly freshness contract explicit.
-    FRED_FREQUENCIES={"WALCL":"weekly","RRPONTSYD":"daily","WTREGEN":"weekly","T10YIE":"daily","DFII10":"weekly","DFF":"daily","BAMLH0A0HYM2":"daily","NFCI":"weekly","ICSA":"weekly","M2SL":"monthly","DE10Y":"monthly","EA_HICP_YOY":"monthly","ECB_DEPOSIT_RATE":"daily"}
+    FRED_FREQUENCIES={"WALCL":"weekly","RRPONTSYD":"daily","WTREGEN":"weekly","T10YIE":"daily","T5YIFR":"daily","DFII10":"weekly","DFF":"daily","BAMLH0A0HYM2":"daily","NFCI":"weekly","ICSA":"weekly","M2SL":"monthly","DE10Y":"monthly","EA_HICP_YOY":"monthly","ECB_DEPOSIT_RATE":"daily"}
     # NFCI is weekly-ending-Friday but the provider vintage can lag the observation date.
     # M2SL is monthly, but the H.6 release schedule can leave the latest observation ~2 months old
     # at month-start. Keep the generic monthly contract at 45d and allow only this series to 75d.
-    FRED_MAX_AGE_DAYS={"NFCI":14,"M2SL":75,"DE10Y":75,"EA_HICP_YOY":75}
+    FRED_MAX_AGE_DAYS={"NFCI":14,"M2SL":75,"DE10Y":75,"EA_HICP_YOY":75,"T5YIFR":7}
     # Monthly M2 and OECD DE10Y ages are observation-date age, not publication-date age.
     # These series stay explicitly research-only until release timestamps/vintages are available.
     def __init__(self,as_of_date:Optional[dt.date]=None,surprise_sigmas:Optional[Mapping[str,float]]=None): super().__init__(); self.as_of_date=as_of_date; self.surprise_sigmas=dict(surprise_sigmas or self.DEFAULT_SURPRISE_SIGMAS)
@@ -85,10 +85,10 @@ class MacroMetricsCalculator(_LegacyMacroMetricsCalculator):
         }
     @staticmethod
     def _validate_key_ranges(market_data:Dict[str,Any],fred_data:Dict[str,Any])->None:
-        for n,lo,hi in [("DXY",0,500),("GOLD",0,10000),("BRENT",0,500),("US10Y",-5,20),("US02Y",-5,20),("BTC",0,2000000),("COPPER",0,20),("VIX",0,200),("HYG",0,200),("LQD",0,300)]:
+        for n,lo,hi in [("DXY",0,500),("GOLD",0,10000),("BRENT",0,500),("US10Y",-5,20),("US02Y",-5,20),("BTC",0,2000000),("COPPER",0,20),("VIX",0,200),("HYG",0,200),("LQD",0,300),("MOVE",0,500),("USDCNH",3,15),("JP02Y",-3,15),("JP10Y",-3,15),("CH_SARON",-5,15)]:
             x=market_data.get(n)
             if isinstance(x,dict) and x.get("value") is not None:validate_numeric_range(n,x["value"],lo,hi)
-        for n,lo,hi in [("T10YIE",-10,20),("DFII10",-10,20),("DFF",0,20),("BAMLH0A0HYM2",0,50),("NFCI",-10,10),("ICSA",0,10000)]:
+        for n,lo,hi in [("T10YIE",-10,20),("T5YIFR",-5,15),("DFII10",-10,20),("DFF",0,20),("BAMLH0A0HYM2",0,50),("NFCI",-10,10),("ICSA",0,10000)]:
             if n in fred_data and fred_data[n] is not None:validate_numeric_range(n,fred_data[n],lo,hi)
     def _validate_fred_freshness(self,fred_data:Dict[str,Any],as_of:Optional[dt.date])->Dict[str,int]:
         if as_of is None:return {}
@@ -280,7 +280,8 @@ class MacroMetricsCalculator(_LegacyMacroMetricsCalculator):
 
         market_price_context = {}
         for symbol in (
-            "GOLD", "BTC", "DXY", "BRENT", "SPX", "US10Y", "US02Y", "VIX"
+            "GOLD", "BTC", "DXY", "BRENT", "SPX", "US10Y", "US02Y", "VIX",
+            "MOVE", "USDCNH", "JP02Y", "JP10Y", "CH_SARON",
         ):
             data = market_data.get(symbol)
             if not isinstance(data, dict) or data.get("value") is None:
@@ -334,10 +335,14 @@ class MacroMetricsCalculator(_LegacyMacroMetricsCalculator):
             and float(unemp_rate) <= 4.3
             and float(claims_k) <= 240.0
         )
-        ratio_delta = r.get("copper_gold_analysis", {}).get("delta_4w_pct")
+        cg_panel = r.get("copper_gold_analysis", {})
+        ratio_delta = cg_panel.get("delta_4w_pct")
+        gold_distortion = bool(cg_panel.get("is_gold_monetary_distortion", False))
         global_cycle = (
             "Manufacturing / cyclical momentum strengthening"
             if isinstance(ratio_delta, (int, float)) and ratio_delta > 2.0
+            else "Monetary gold outperformance (industrial copper resilient)"
+            if gold_distortion
             else "Manufacturing / cyclical momentum weakening"
             if isinstance(ratio_delta, (int, float)) and ratio_delta < -2.0
             else "Mixed / range-bound cyclical momentum"
@@ -347,7 +352,7 @@ class MacroMetricsCalculator(_LegacyMacroMetricsCalculator):
         if labor_strong and isinstance(brent_level, (int, float)):
             regime_diagnosis = (
                 "Late-Cycle Overheating with Global Divergence"
-                if float(brent_level) >= 80.0 and global_cycle != "Manufacturing / cyclical momentum strengthening"
+                if float(brent_level) >= 80.0 and global_cycle == "Manufacturing / cyclical momentum weakening"
                 else "Reflationary Growth"
             )
         elif not labor_strong and isinstance(brent_level, (int, float)) and float(brent_level) >= 80.0:
@@ -442,5 +447,64 @@ class MacroMetricsCalculator(_LegacyMacroMetricsCalculator):
             if "distress" in stress or "şiddetli kredi krizi" in stress:
                 r.setdefault("gold_fiscal_dominance", {})["is_cash_dash"] = True
                 r["gold_fiscal_dominance"]["gold_short_allowed"] = True
+
+        # Ekonomik Sürpriz İvmesi (Citi Surprise Index tarzı 14 günlük üstel ağırlıklı Z-skor)
+        ref_date = as_of or dt.date.today()
+        history_events: List[Dict[str, Any]] = []
+        if as_of is None:
+            try:
+                from ingestion.calendar_event import CalendarEventIngestion
+                history_events = CalendarEventIngestion.load_surprise_history()
+            except Exception:
+                history_events = []
+
+        merged_surprise_events: List[Dict[str, Any]] = []
+        seen_ev_keys: set[str] = set()
+        for ev in list(events) + list(history_events):
+            d_str = str(ev.get("date") or ev.get("time") or "")[:10]
+            if not d_str:
+                d_str = ref_date.isoformat()
+            ccy = str(ev.get("country") or "USD").upper()
+            title_s = str(ev.get("title") or "").strip()
+            k = f"{d_str}|{ccy}|{title_s}"
+            if k in seen_ev_keys:
+                continue
+            seen_ev_keys.add(k)
+            ind_type = self.identify_indicator_type(title_s)
+            merged_surprise_events.append(
+                {
+                    **ev,
+                    "date": d_str,
+                    "country": ccy,
+                    "indicator_type": ev.get("indicator_type") or ind_type,
+                }
+            )
+
+        global_sm = calculate_surprise_momentum(
+            merged_surprise_events,
+            self.surprise_sigmas,
+            as_of=ref_date,
+            lookback_days=14,
+            decay_half_life_days=7.0,
+        )
+        by_currency_sm: Dict[str, Any] = {}
+        for ccy in ("USD", "EUR", "GBP", "JPY", "CAD", "AUD", "NZD", "CHF"):
+            ccy_evs = [e for e in merged_surprise_events if str(e.get("country", "")).upper() == ccy]
+            if ccy_evs:
+                res_ccy = calculate_surprise_momentum(
+                    ccy_evs,
+                    self.surprise_sigmas,
+                    as_of=ref_date,
+                    lookback_days=21,
+                    decay_half_life_days=7.0,
+                )
+                if res_ccy.get("sample_count", 0) > 0:
+                    by_currency_sm[ccy] = res_ccy
+
+        r["surprise_momentum"] = {
+            **global_sm,
+            "by_currency": by_currency_sm,
+            "lookback_days": 14,
+        }
 
         return r

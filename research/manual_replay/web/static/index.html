@@ -4,35 +4,38 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Begonya — Manual Replay & Backtest Engine</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=8">
   <script src="lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
   <!-- Header -->
   <header>
     <div class="brand">
-      <h1>🌺 Begonya Manual Replay</h1>
-      <span class="badge-isolated">Isolated Research • LIVE_ORDERS=FALSE</span>
+      <h1>📈 NAS100_NY_MODEL1 Manual Replay</h1>
+      <span class="badge-isolated">Aktif: NAS100_NY_MODEL1 • CANLI EMİR=KAPALI</span>
     </div>
     <div class="header-controls">
       <div class="symbol-select-wrap">
         <select id="symbol-select">
-          <option value="EURUSD" selected>EURUSD (Euro / Dollar)</option>
-          <option value="GBPUSD">GBPUSD (British Pound)</option>
-          <option value="XAUUSD">XAUUSD (Gold)</option>
-          <option value="BTCUSD">BTCUSD (Bitcoin)</option>
-          <option value="ETHUSD">ETHUSD (Ethereum)</option>
-          <option value="SOLUSD">SOLUSD (Solana)</option>
-          <option value="USDJPY">USDJPY (Yen)</option>
-          <option value="USDCAD">USDCAD (Loonie)</option>
+          <option value="NAS100" selected>NAS100 (NY Model-1 Active)</option>
+          <option value="MNQ">MNQ (Micro Nasdaq)</option>
+          <option value="EURUSD">EURUSD (Legacy)</option>
+          <option value="GBPUSD">GBPUSD (Legacy)</option>
+          <option value="XAUUSD">XAUUSD (Legacy)</option>
+          <option value="BTCUSD">BTCUSD (Legacy)</option>
+          <option value="ETHUSD">ETHUSD (Legacy)</option>
+          <option value="SOLUSD">SOLUSD (Legacy)</option>
+          <option value="USDJPY">USDJPY (Legacy)</option>
+          <option value="USDCAD">USDCAD (Legacy)</option>
         </select>
       </div>
-      <button id="btn-new-session" class="btn-secondary">New Session</button>
-      <button id="btn-save-session" class="btn-secondary">💾 Save Session</button>
-      <select id="saved-session-select" class="btn-secondary" aria-label="Saved replay sessions"><option value="">Saved sessions…</option></select>
-      <button id="btn-load-session" class="btn-secondary">Load Session</button>
+      <button id="btn-new-session" class="btn-secondary">Yeni Oturum</button>
+      <button id="btn-save-session" class="btn-secondary">💾 Kaydet</button>
+      <button id="btn-checklist" class="btn-secondary" style="background:#1e3a5f; border-color:#38bdf8;">📋 Checklist</button>
+      <select id="saved-session-select" class="btn-secondary" aria-label="Kayıtlı oturumlar"><option value="">Kayıtlı oturumlar…</option></select>
+      <button id="btn-load-session" class="btn-secondary">Yükle</button>
       <div class="clock-display">
-        <span class="clock-label">REPLAY TIME (UTC)</span>
+        <span class="clock-label">OYNATMA SAATİ (UTC)</span>
         <span id="clock-time-val" class="clock-val">--:--:--</span>
       </div>
     </div>
@@ -51,12 +54,12 @@
       </div>
 
       <div class="replay-controls">
-        <button id="btn-step-back" class="ctrl-btn" title="Step Back 1 Bar">⏮ Step Back</button>
-        <button id="btn-play-pause" class="ctrl-btn play-btn">▶ Play</button>
+        <button id="btn-step-back" class="ctrl-btn" title="1 Bar Geri">⏮ Geri</button>
+        <button id="btn-play-pause" class="ctrl-btn play-btn">▶ Oynat</button>
         <button id="btn-step-1" class="ctrl-btn">⏭ +1 Bar</button>
-        <button id="btn-step-5" class="ctrl-btn">⏭ +5 Bars</button>
+        <button id="btn-step-5" class="ctrl-btn">⏭ +5 Bar</button>
         <div style="display:flex; align-items:center; gap:4px; margin-left: 8px;">
-          <span style="font-size:11px; color:var(--text-muted);">Speed:</span>
+          <span style="font-size:11px; color:var(--text-muted);">Hız:</span>
           <select id="speed-select" style="background:var(--bg-surface-elevated); color:#fff; border:1px solid var(--border-color); border-radius:4px; padding:3px 6px;">
             <option value="1">1x</option>
             <option value="2">2x</option>
@@ -65,6 +68,16 @@
             <option value="25">25x</option>
           </select>
         </div>
+      </div>
+
+      <div class="drawing-tools" style="display:flex; align-items:center; gap:4px; margin-left:10px; border-left:1px solid var(--border-color); padding-left:10px;">
+        <button class="ctrl-btn draw-tool-btn active" data-tool="cursor" title="Normal İmleç (Kaydır/Yakınlaştır)">🖱 İmleç</button>
+        <button class="ctrl-btn draw-tool-btn" data-tool="hline" title="Yatay Işın / Çizgi (1 Tık)">— Yatay</button>
+        <button class="ctrl-btn draw-tool-btn" data-tool="ray" title="Sonlu Işın / Trend Çizgisi (2 Tık)">╱ Sonlu Işın</button>
+        <button class="ctrl-btn draw-tool-btn" data-tool="fib" title="Fibonacci Düzeltmesi (2 Tık)">📐 Fib</button>
+        <button class="ctrl-btn draw-tool-btn" data-tool="rr" title="SL/TP 2R Hesaplayıcı (1. Tık Giriş, 2. Tık SL)">⚖ SL/TP 2R</button>
+        <button id="btn-clear-drawings" class="ctrl-btn" title="Manuel Çizimleri Temizle" style="color:#ef5350;">🗑</button>
+        <span id="rr-calc-readout" style="font-size:11px; color:#f5c542; margin-left:6px; font-weight:600;"></span>
       </div>
     </div>
 
@@ -84,32 +97,77 @@
         <!-- Macro Panel -->
         <div class="sidebar-panel">
           <h2>
-            Macro State (PIT)
-            <span id="macro-verified-badge" style="font-size:10px; color:var(--text-muted);">● PIT status pending</span>
+            Makro Durum (PIT)
+            <span id="macro-verified-badge" style="font-size:10px; color:var(--text-muted);">● PIT bekleniyor</span>
           </h2>
           <div class="macro-hud-card">
             <div class="macro-row">
-              <span style="color:var(--text-muted)">Bias Gate:</span>
-              <span id="macro-gate-badge" class="gate-badge unavailable">LOADING</span>
+              <span style="color:var(--text-muted)">Yön Kapısı:</span>
+              <span id="macro-gate-badge" class="gate-badge unavailable">YÜKLENİYOR</span>
             </div>
             <div class="macro-row">
-              <span style="color:var(--text-muted)">Primary Regime:</span>
+              <span style="color:var(--text-muted)">Ana Rejim:</span>
               <span id="macro-regime-val" style="font-weight:600;">--</span>
             </div>
             <div class="macro-row">
-              <span style="color:var(--text-muted)">Volatility Risk:</span>
+              <span style="color:var(--text-muted)">Oynaklık Riski:</span>
               <span id="macro-risk-val" style="font-weight:600;">--</span>
             </div>
             <div class="macro-row">
-              <span style="color:var(--text-muted)">Risk Multiplier:</span>
+              <span style="color:var(--text-muted)">Risk Çarpanı:</span>
               <span id="macro-mult-val" style="font-weight:600;">--</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- NAS100 NY Model-1 Semi-Auto Scanner & 5-Point Card -->
+        <div class="sidebar-panel" id="model1-panel">
+          <h2>
+            NAS100_NY_MODEL1 Tarayıcı
+            <span id="m1-window-badge" class="gate-badge unavailable">BEKLE</span>
+          </h2>
+          <div class="macro-hud-card" style="font-size:11px;">
+            <div class="macro-row"><span style="color:var(--text-muted)">NY Saati (ET):</span><span id="m1-ny-time">--</span></div>
+            <div class="macro-row"><span style="color:var(--text-muted)">PDH / PDL:</span><span id="m1-pdhl">-- / --</span></div>
+            <div class="macro-row"><span style="color:var(--text-muted)">Asya-Lon Y/D:</span><span id="m1-alhl">-- / --</span></div>
+            <div class="macro-row"><span style="color:var(--text-muted)">Limitler (Gün/Hafta):</span><span id="m1-guards">0/1 • 0.00R</span></div>
+            <div style="margin-top:6px; padding-top:6px; border-top:1px solid #2b2e3a;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <span style="color:var(--text-muted); font-weight:700;">Zincirleme Model-1 Puanı:</span>
+                <span id="m1-live-score" style="font-weight:700; color:#38bdf8;">0 / 5</span>
+              </div>
+              <div id="m1-pipeline-steps" style="display:flex; flex-direction:column; gap:2px; font-size:10px;"></div>
+            </div>
+            <div id="m1-alerts-box" style="margin-top:6px; padding:4px; background:rgba(255,255,255,0.03); border-radius:4px; max-height:64px; overflow-y:auto; color:#f5c542;">
+              Henüz sweep uyarısı yok (09:30–11:30 ET)
+            </div>
+          </div>
+          <div style="margin-top:8px; display:flex; flex-direction:column; gap:5px; font-size:11px;">
+            <div style="display:flex; gap:4px;">
+              <input id="m1-blind-id" type="text" placeholder="Kör Test ID (ör. BLIND_001)" style="flex:1; padding:4px; background:#1e222d; color:#fff; border:1px solid #2b2e3a; border-radius:4px;">
+              <select id="m1-dir" style="padding:4px; background:#1e222d; color:#fff; border:1px solid #2b2e3a; border-radius:4px;">
+                <option value="BUY">AL (BUY)</option>
+                <option value="SELL">SAT (SELL)</option>
+              </select>
+            </div>
+            <div style="display:flex; gap:4px;">
+              <input id="m1-htf-poi" type="text" placeholder="HTF POI (PDH/ALH/FVG)" style="flex:1; padding:4px; background:#1e222d; color:#fff; border:1px solid #2b2e3a; border-radius:4px;">
+              <input id="m1-score" type="number" min="0" max="5" value="4" title="5 Puanlık Kart (0-5)" style="width:52px; padding:4px; background:#1e222d; color:#fff; border:1px solid #2b2e3a; border-radius:4px;">
+              <input id="m1-stop-pts" type="number" min="12" step="0.5" value="15" title="Stop Puanı (>=12)" style="width:62px; padding:4px; background:#1e222d; color:#fff; border:1px solid #2b2e3a; border-radius:4px;">
+            </div>
+            <input id="m1-pass-reason" type="text" placeholder="Pas nedeni (sadece PAS için)" style="padding:4px; background:#1e222d; color:#fff; border:1px solid #2b2e3a; border-radius:4px;">
+            <input id="m1-notes" type="text" placeholder="Notlar" style="padding:4px; background:#1e222d; color:#fff; border:1px solid #2b2e3a; border-radius:4px;">
+            <div style="display:flex; gap:4px;">
+              <button id="btn-m1-log-girildi" class="btn-secondary" style="flex:1; background:#1b5e20;">✓ GİRİLDİ</button>
+              <button id="btn-m1-log-pas" class="btn-secondary" style="flex:1; background:#5d4037;">✗ PAS</button>
+              <button id="btn-m1-export-csv" class="btn-secondary" title="CSV Dışa Aktar">CSV</button>
             </div>
           </div>
         </div>
 
         <!-- Order Simulator -->
         <div class="sidebar-panel">
-          <h2>Manual Execution</h2>
+          <h2>Manuel Emir</h2>
           
           <div id="active-position-panel" style="display:none; margin-bottom:12px;">
             <div class="active-pos-card">
@@ -143,47 +201,47 @@
 
           <div class="order-form">
             <div class="dir-toggle">
-              <button id="toggle-buy" class="toggle-btn buy active">BUY (Long)</button>
-              <button id="toggle-sell" class="toggle-btn sell">SELL (Short)</button>
+              <button id="toggle-buy" class="toggle-btn buy active">AL (Long)</button>
+              <button id="toggle-sell" class="toggle-btn sell">SAT (Short)</button>
             </div>
 
             <div class="type-toggle">
-              <button id="toggle-market" class="toggle-btn type active">MARKET</button>
-              <button id="toggle-limit" class="toggle-btn type">LIMIT</button>
+              <button id="toggle-market" class="toggle-btn type active">PİYASA</button>
+              <button id="toggle-limit" class="toggle-btn type">LİMİT</button>
             </div>
 
             <div class="form-group" id="limit-price-group" style="display:none;">
-              <label>Limit Price</label>
-              <input type="number" step="0.00001" id="input-limit-price" placeholder="Limit price">
+              <label>Limit Fiyatı</label>
+              <input type="number" step="0.00001" id="input-limit-price" placeholder="Limit fiyatı">
             </div>
 
             <div class="form-group">
-              <label>Stop Loss (SL)</label>
-              <input type="number" step="0.00001" id="input-sl" placeholder="Stop Loss price">
+              <label>Zarar Durdur (SL)</label>
+              <input type="number" step="0.00001" id="input-sl" placeholder="SL fiyatı">
             </div>
 
             <div class="form-group">
-              <label>Take Profit (TP)</label>
-              <input type="number" step="0.00001" id="input-tp" placeholder="Take Profit price">
+              <label>Kâr Al (TP)</label>
+              <input type="number" step="0.00001" id="input-tp" placeholder="TP fiyatı">
             </div>
 
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
               <div class="form-group">
                 <label>Risk %</label>
-                <input type="number" step="0.5" id="input-risk-pct" value="1.0">
+                <input type="number" step="0.1" id="input-risk-pct" value="0.4">
               </div>
               <div class="form-group">
-                <label>Volume (Lots)</label>
-                <input type="number" step="0.01" id="input-lots" placeholder="Auto / Lots">
+                <label>Miktar (Lot)</label>
+                <input type="number" step="0.01" id="input-lots" placeholder="Oto / Lot">
               </div>
             </div>
 
             <div class="form-group">
-              <label>Reason Tag (Optional)</label>
-              <input type="text" id="input-reason" placeholder="e.g. 15M OB + M1 Unicorn">
+              <label>Kurulum Notu (Opsiyonel)</label>
+              <input type="text" id="input-reason" placeholder="ör. 15M Sweep + 1M FVG">
             </div>
 
-            <button id="btn-place-order" class="btn-primary">Place Order</button>
+            <button id="btn-place-order" class="btn-primary">Emir Gönder</button>
           </div>
         </div>
       </div>
@@ -193,16 +251,16 @@
     <div class="bottom-panel">
       <div class="panel-header">
         <div class="metrics-row">
-          <div class="metric-item"><span class="label">Balance:</span><span id="metric-bal" class="val">$10,000.00</span></div>
-          <div class="metric-item"><span class="label">Net PnL:</span><span id="metric-pnl" class="val">$0.00</span></div>
-          <div class="metric-item"><span class="label">Total R:</span><span id="metric-r" class="val">0.0R</span></div>
-          <div class="metric-item"><span class="label">Win Rate:</span><span id="metric-wr" class="val">0.0%</span></div>
-          <div class="metric-item"><span class="label">Profit Factor:</span><span id="metric-pf" class="val">0.0</span></div>
-          <div class="metric-item"><span class="label">Expectancy:</span><span id="metric-exp" class="val">0.0R</span></div>
+          <div class="metric-item"><span class="label">Bakiye:</span><span id="metric-bal" class="val">$10,000.00</span></div>
+          <div class="metric-item"><span class="label">Net K/Z:</span><span id="metric-pnl" class="val">$0.00</span></div>
+          <div class="metric-item"><span class="label">Toplam R:</span><span id="metric-r" class="val">0.0R</span></div>
+          <div class="metric-item"><span class="label">Kazanma %:</span><span id="metric-wr" class="val">0.0%</span></div>
+          <div class="metric-item"><span class="label">Kâr Faktörü:</span><span id="metric-pf" class="val">0.0</span></div>
+          <div class="metric-item"><span class="label">Beklenti:</span><span id="metric-exp" class="val">0.0R</span></div>
           <div class="metric-item"><span class="label">Max DD:</span><span id="metric-dd" class="val">$0.00</span></div>
-          <div class="metric-item"><span class="label">Trades:</span><span id="metric-trades" class="val">0</span></div>
+          <div class="metric-item"><span class="label">İşlem:</span><span id="metric-trades" class="val">0</span></div>
         </div>
-        <span id="sample-size-badge" class="badge-alert">INSUFFICIENT SAMPLE SIZE (&lt;30)</span>
+        <span id="sample-size-badge" class="badge-alert">YETERSİZ ÖRNEKLEM (&lt;30)</span>
       </div>
 
       <div class="journal-table-wrap">
@@ -210,16 +268,16 @@
           <thead>
             <tr>
               <th>#</th>
-              <th>Entry Time (UTC)</th>
-              <th>Dir</th>
-              <th>Lots</th>
-              <th>Entry Price</th>
-              <th>Exit Price</th>
-              <th>Exit Reason</th>
-              <th>Net PnL ($)</th>
-              <th>Realized R</th>
-              <th>Macro Bias Gate</th>
-              <th>Reason Tag</th>
+              <th>Giriş Saati (UTC)</th>
+              <th>Yön</th>
+              <th>Lot</th>
+              <th>Giriş</th>
+              <th>Çıkış</th>
+              <th>Çıkış Nedeni</th>
+              <th>Net K/Z ($)</th>
+              <th>Gerçekleşen R</th>
+              <th>Makro Yön Kapısı</th>
+              <th>Not</th>
             </tr>
           </thead>
           <tbody id="journal-tbody">
@@ -230,6 +288,48 @@
     </div>
   </div>
 
-  <script src="app.js"></script>
+  <!-- Interactive NAS100_NY_MODEL1 Checklist Modal -->
+  <div id="checklist-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.72); z-index:9999; align-items:center; justify-content:center;">
+    <div style="background:#181c27; border:1px solid #2b2e3a; border-radius:8px; width:540px; max-width:94vw; max-height:88vh; overflow-y:auto; padding:18px; color:#d1d4dc; box-shadow:0 12px 40px rgba(0,0,0,0.6);">
+      <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #2b2e3a; padding-bottom:10px; margin-bottom:12px;">
+        <h2 style="margin:0; font-size:15px; color:#38bdf8;">📋 NAS100_NY_MODEL1 — İşlem Checklist'i (15M / 1M)</h2>
+        <div style="display:flex; gap:6px;">
+          <button id="btn-reset-checklist" class="btn-secondary" style="font-size:11px; padding:3px 8px;">Sıfırla</button>
+          <button id="btn-close-checklist" class="btn-secondary" style="font-size:11px; padding:3px 8px;">✕ Kapat</button>
+        </div>
+      </div>
+
+      <div style="font-size:12px; line-height:1.55; display:flex; flex-direction:column; gap:10px;">
+        <div>
+          <div style="font-weight:700; color:#f59e0b; margin-bottom:4px;">1. Seans Öncesi Kontrol (09:15 ET / TSİ 16:15 Öncesi)</div>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>Haber Kilidi:</b> Bugün CPI / NFP / FOMC günü değil (HABER KİLİDİ kapalı)</label>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>Seviyeler (15M/1H):</b> PDH, PDL, PD Open ve Asya-Londra H/L grafikte kilitlendi</label>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>Haftalık Limit:</b> Haftalık zarar -3.0R sınırını aşmadı</label>
+        </div>
+
+        <div>
+          <div style="font-weight:700; color:#22c55e; margin-bottom:4px;">2. Aktif Pencere &amp; 5 Puanlık Model-1 (09:30–11:30 ET / TSİ 16:30–18:30)</div>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>(1) HTF POI:</b> Süpürülen seviye 15M/1H'de anlamlı likidite noktası mı?</label>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>(2) Sweep:</b> Seviye dışına net iğne atıp içeri döndü mü?</label>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>(3) Displacement:</b> 1M/5M'de sert ters gövdeli mum + yapı kırılımı (MSS) geldi mi?</label>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>(4) FVG:</b> Sert hareketin arkasında temiz FVG boşluğu kaldı mı?</label>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>(5) 1M FVG Tepkisi:</b> Fiyat 1M'de FVG'ye geri çekilip yönünde tepki verdi mi?</label>
+        </div>
+
+        <div>
+          <div style="font-weight:700; color:#38bdf8; margin-bottom:4px;">3. Karar &amp; Emir (GİRİLDİ vs PAS)</div>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>Puan 4–5/5 ise → GİRİLDİ:</b> <code>⚖ SL/TP 2R</code> aracıyla Giriş &amp; SL seç (Min <b>12 puan</b> SL, sabit <b>2R TP</b>, <b>%0.40</b> risk, günde max <b>1</b> işlem) ve <b>✓ GİRİLDİ</b> kaydet.</label>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> <b>Puan &lt; 4 ise → PAS:</b> İşlem açma; pas nedenini + puanı yazıp <b>✗ PAS</b> kaydet.</label>
+        </div>
+
+        <div>
+          <div style="font-weight:700; color:#94a3b8; margin-bottom:4px;">4. Çıkış &amp; Gün Sonu (15:45 ET / TSİ 22:45)</div>
+          <label style="display:block; cursor:pointer;"><input type="checkbox" class="chk-m1"> Açık pozisyon en geç <b>15:45 ET</b>'de otomatik kapatılır; kör test bitince <b>CSV</b> dışa aktar.</label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=8"></script>
 </body>
 </html>

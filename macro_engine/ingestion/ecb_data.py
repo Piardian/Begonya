@@ -13,31 +13,33 @@ from data_quality import DataUnavailableError
 
 logger = logging.getLogger("ECBDataIngestion")
 CACHE_FILE = Path(__file__).parent.parent / "data" / "cache" / "ecb_2y_yield.json"
+CACHE_FILE_10Y = Path(__file__).parent.parent / "data" / "cache" / "ecb_10y_yield.json"
 
 
 class ECBDataIngestion:
     """Official European Central Bank (ECB) government yield curve ingestion via ECB Data Portal API."""
 
     SERIES_KEY = "B.U2.EUR.4F.G_N_A.SV_C_YM.SR_2Y"
+    SERIES_KEY_10Y = "B.U2.EUR.4F.G_N_A.SV_C_YM.SR_10Y"
     ENDPOINT = "https://data-api.ecb.europa.eu/service/data/YC"
 
     def __init__(self, timeout: int = 15):
         self.timeout = timeout
 
     @staticmethod
-    def _save_cache(data: Dict[str, Any]) -> None:
+    def _save_cache(data: Dict[str, Any], cache_path: Path = CACHE_FILE) -> None:
         try:
-            os.makedirs(CACHE_FILE.parent, exist_ok=True)
-            with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            os.makedirs(cache_path.parent, exist_ok=True)
+            with open(cache_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
         except Exception as err:
             logger.warning("ECB önbellek dosyası yazılamadı: %s", err)
 
     @staticmethod
-    def _load_cache(as_of: dt.datetime) -> Optional[Dict[str, Any]]:
+    def _load_cache(as_of: dt.datetime, cache_path: Path = CACHE_FILE) -> Optional[Dict[str, Any]]:
         try:
-            if CACHE_FILE.exists():
-                with open(CACHE_FILE, "r", encoding="utf-8") as f:
+            if cache_path.exists():
+                with open(cache_path, "r", encoding="utf-8") as f:
                     cached = json.load(f)
                 if isinstance(cached, dict) and "value" in cached:
                     cached = dict(cached)
@@ -49,8 +51,11 @@ class ECBDataIngestion:
             logger.warning("ECB önbellek dosyası okunamadı: %s", err)
         return None
 
-    def fetch_2y_yield(
+    def _fetch_spot_yield(
         self,
+        series_key: str,
+        tenor_label: str,
+        cache_path: Path,
         as_of: Optional[dt.datetime] = None,
     ) -> Dict[str, Any]:
         as_of = as_of or dt.datetime.now(dt.timezone.utc)
@@ -58,7 +63,7 @@ class ECBDataIngestion:
             as_of = as_of.replace(tzinfo=dt.timezone.utc)
         as_of = as_of.astimezone(dt.timezone.utc)
 
-        url = f"{self.ENDPOINT}/{self.SERIES_KEY}?lastNObservations=60&format=jsondata"
+        url = f"{self.ENDPOINT}/{series_key}?lastNObservations=60&format=jsondata"
         req = urllib.request.Request(
             url,
             headers={"User-Agent": "BegonyaMacroEngine/1.0"},
@@ -67,15 +72,15 @@ class ECBDataIngestion:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
         except Exception as exc:
-            cached = self._load_cache(as_of)
+            cached = self._load_cache(as_of) if cache_path == CACHE_FILE else self._load_cache(as_of, cache_path)
             if cached:
                 logger.info(
-                    "ECB API erişiminde gecikme (%s); yerel disk önbelleğindeki son ECB verisi kullanılıyor (Tarih: %s, Değer: %s)",
-                    exc, cached.get("observation_date"), cached.get("value")
+                    "ECB %s API erişiminde gecikme (%s); yerel disk önbelleğindeki son ECB verisi kullanılıyor (Tarih: %s, Değer: %s)",
+                    tenor_label, exc, cached.get("observation_date"), cached.get("value")
                 )
                 return cached
             raise DataUnavailableError(
-                f"ECB 2Y yield request failed: {exc}"
+                f"ECB {tenor_label} yield request failed: {exc}"
             ) from None
 
         try:
@@ -95,7 +100,7 @@ class ECBDataIngestion:
         completed = [row for row in rows if row[0] <= as_of.date()]
         if not completed:
             raise DataUnavailableError(
-                f"No ECB 2Y yield observation available for {as_of.date().isoformat()}"
+                f"No ECB {tenor_label} yield observation available for {as_of.date().isoformat()}"
             )
 
         observation_date, value = completed[-1]
@@ -120,10 +125,25 @@ class ECBDataIngestion:
             "change_pct_4w": pct_change_4w,
             "pct_rank_60d": pct_rank_60d,
             "history_close": history_close,
-            "source": f"ECB Data Portal AAA Government 2Y Spot Rate ({self.SERIES_KEY})",
+            "source": f"ECB Data Portal AAA Government {tenor_label} Spot Rate ({series_key})",
             "observation_date": observation_date.isoformat(),
             "status": "AVAILABLE",
             "fallback_used": False,
         }
-        self._save_cache(res)
+        if cache_path == CACHE_FILE:
+            self._save_cache(res)
+        else:
+            self._save_cache(res, cache_path)
         return res
+
+    def fetch_2y_yield(
+        self,
+        as_of: Optional[dt.datetime] = None,
+    ) -> Dict[str, Any]:
+        return self._fetch_spot_yield(self.SERIES_KEY, "2Y", CACHE_FILE, as_of=as_of)
+
+    def fetch_10y_yield(
+        self,
+        as_of: Optional[dt.datetime] = None,
+    ) -> Dict[str, Any]:
+        return self._fetch_spot_yield(self.SERIES_KEY_10Y, "10Y", CACHE_FILE_10Y, as_of=as_of)

@@ -6,6 +6,7 @@ import { getTwelveDataQueueMetrics } from './twelveDataClient';
 import { getTelegramHealthSnapshot } from './telegramSender';
 import type { SignalDeliveryQueueMetrics } from './signalDeliveryQueue';
 import { ActivePoiWatchlist } from './activePoiWatchlist';
+import { UserShadowPortfolioTracker } from './userShadowPortfolioTracker';
 
 export const app = express();
 app.use(express.json());
@@ -129,6 +130,15 @@ app.get('/watchlist', (req, res) => {
       activeSymbols,
       activePois,
     });
+  } catch (error) {
+    res.status(500).json({ error: String(error) });
+  }
+});
+
+app.get('/shadow-portfolio', (req, res) => {
+  try {
+    const report = UserShadowPortfolioTracker.getInstance().getPortfolioReport();
+    res.status(200).json(report);
   } catch (error) {
     res.status(500).json({ error: String(error) });
   }

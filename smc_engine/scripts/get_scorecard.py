@@ -57,6 +57,9 @@ def load_env():
             except Exception:
                 pass
 
+TRT_TZ = datetime.timezone(datetime.timedelta(hours=3))
+
+
 def find_evidence_files():
     """Kayıt kütüklerinin yollarını bulur."""
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -72,11 +75,13 @@ def find_evidence_files():
     macro_path = None
     outcome_path = None
     active_path = None
+    user_shadow_path = None
 
     for d in candidates_dirs:
         m = os.path.join(d, "evidence", "outcomes", "macro-outcome-evidence.jsonl")
         o = os.path.join(d, "evidence", "outcomes", "outcome-evidence.jsonl")
         a = os.path.join(d, "data", "active_outcomes.json")
+        u = os.path.join(d, "data", "user_shadow_portfolio.json")
 
         if not macro_path and os.path.exists(m) and os.path.getsize(m) > 0:
             macro_path = os.path.abspath(m)
@@ -84,8 +89,170 @@ def find_evidence_files():
             outcome_path = os.path.abspath(o)
         if not active_path and os.path.exists(a) and os.path.getsize(a) > 0:
             active_path = os.path.abspath(a)
+        if not user_shadow_path and os.path.exists(u) and os.path.getsize(u) > 0:
+            user_shadow_path = os.path.abspath(u)
 
-    return macro_path, outcome_path, active_path
+    return macro_path, outcome_path, active_path, user_shadow_path
+
+
+def _load_delivered_signal_ids(user_shadow_path):
+    """Telegram'a gercekten iletilen sinyal kimliklerini toplar (15M karti veya 1M ENTRY_SENT)."""
+    if not user_shadow_path:
+        return set()
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(user_shadow_path)))
+    delivered = set()
+    tg_path = os.path.join(base_dir, "telemetry", "telegram.jsonl")
+    if os.path.exists(tg_path):
+        try:
+            with open(tg_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if rec.get("success") and rec.get("signalId"):
+                        delivered.add(rec["signalId"])
+        except Exception:
+            pass
+    m1_path = os.path.join(base_dir, "evidence", "m1_confirmation_outcomes.jsonl")
+    if os.path.exists(m1_path):
+        try:
+            with open(m1_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if rec.get("event") == "ENTRY_SENT" and rec.get("signalId"):
+                        delivered.add(rec["signalId"])
+        except Exception:
+            pass
+    return delivered
+
+
+def _ms_to_trt_month(ms_val):
+    if ms_val is None:
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(float(ms_val) / 1000.0, tz=TRT_TZ).strftime("%Y-%m")
+    except Exception:
+        return ""
+
+
+def _dt_to_trt_month(dt_str):
+    dt = parse_iso_datetime(dt_str)
+    if dt is None:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(TRT_TZ).strftime("%Y-%m")
+
+
+def analyze_user_shadow(user_shadow_path, target_month=None):
+    """Kullanici Golge Portfoyu (yalnizca Telegram'a iletilen sinyaller + arka plan ayirimi)."""
+    if target_month is None:
+        target_month = datetime.datetime.now(TRT_TZ).strftime("%Y-%m")
+    empty = {
+        "month": target_month,
+        "initial_capital": 10000.0,
+        "active_watches": 0,
+        "open_positions": 0,
+        "month_closed": 0,
+        "month_tp": 0,
+        "month_sl": 0,
+        "month_win_rate": 0.0,
+        "month_net_r": 0.0,
+        "month_net_pnl": 0.0,
+        "all_closed": 0,
+        "all_tp": 0,
+        "all_sl": 0,
+        "all_win_rate": 0.0,
+        "all_net_r": 0.0,
+        "all_net_pnl": 0.0,
+        "current_balance": 10000.0,
+        "unnotified_month_closed": 0,
+        "unnotified_all_closed": 0,
+    }
+    if not user_shadow_path or not os.path.exists(user_shadow_path):
+        return empty
+    try:
+        with open(user_shadow_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return empty
+
+    delivered_ids = _load_delivered_signal_ids(user_shadow_path)
+    init_cap = float((data.get("accountConfig") or {}).get("initialCapitalUsd", 10000.0))
+    signals_dict = data.get("signals") or {}
+    active_watches = open_pos = 0
+    m_tp = m_sl = a_tp = a_sl = 0
+    m_r = m_usd = a_r = a_usd = 0.0
+    un_m_closed = un_a_closed = 0
+
+    for sig_id, entry in signals_dict.items():
+        snap = entry.get("snapshot") or {}
+        phase = snap.get("phase")
+        was_delivered = (not delivered_ids) or (sig_id in delivered_ids)
+        if not was_delivered:
+            if phase == "CLOSED":
+                un_a_closed += 1
+                m_key = _ms_to_trt_month(snap.get("exitTimestamp") or snap.get("entryTimestamp") or entry.get("signalTimestamp"))
+                if m_key == target_month:
+                    un_m_closed += 1
+            continue
+        if phase in ("ARMED_WAITING_TOUCH", "MONITORING_1M_CHOCH", "FIB_50_LIMIT_ARMED"):
+            active_watches += 1
+        elif phase == "OPEN":
+            open_pos += 1
+        elif phase == "CLOSED":
+            rr = float(snap.get("realizedR") or 0.0)
+            usd = float(snap.get("realizedPnlUsd") or 0.0)
+            outcome = snap.get("outcome")
+            is_tp = outcome in ("TP1_BE", "TP2_TRAILED") or rr > 0
+            a_r += rr
+            a_usd += usd
+            if is_tp:
+                a_tp += 1
+            else:
+                a_sl += 1
+            m_key = _ms_to_trt_month(snap.get("exitTimestamp") or snap.get("entryTimestamp") or entry.get("signalTimestamp"))
+            if m_key == target_month:
+                m_r += rr
+                m_usd += usd
+                if is_tp:
+                    m_tp += 1
+                else:
+                    m_sl += 1
+
+    m_closed = m_tp + m_sl
+    a_closed = a_tp + a_sl
+    return {
+        "month": target_month,
+        "initial_capital": init_cap,
+        "active_watches": active_watches,
+        "open_positions": open_pos,
+        "month_closed": m_closed,
+        "month_tp": m_tp,
+        "month_sl": m_sl,
+        "month_win_rate": round((m_tp / m_closed * 100.0), 1) if m_closed > 0 else 0.0,
+        "month_net_r": round(m_r, 2),
+        "month_net_pnl": round(m_usd, 2),
+        "all_closed": a_closed,
+        "all_tp": a_tp,
+        "all_sl": a_sl,
+        "all_win_rate": round((a_tp / a_closed * 100.0), 1) if a_closed > 0 else 0.0,
+        "all_net_r": round(a_r, 2),
+        "all_net_pnl": round(a_usd, 2),
+        "current_balance": round(init_cap + a_usd, 2),
+        "unnotified_month_closed": un_m_closed,
+        "unnotified_all_closed": un_a_closed,
+    }
 
 def parse_iso_datetime(dt_str):
     if not dt_str:
@@ -107,17 +274,28 @@ def classify_asset_class(symbol):
             return "CRYPTO"
     return "FOREX"
 
-def analyze_records(records, days=None):
-    now = datetime.datetime.now(datetime.timezone.utc)
+_UNSET = object()
+
+
+def analyze_records(records, days=None, target_month=_UNSET):
+    now = datetime.datetime.now(TRT_TZ)
     cutoff = None
     if days is not None:
-        cutoff = now - datetime.timedelta(days=days)
+        cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+        target_month = None
+    elif target_month is _UNSET:
+        target_month = now.strftime("%Y-%m")
 
     filtered = []
     for r in records:
-        dt = parse_iso_datetime(r.get("recordedAt") or r.get("signalGeneratedAt") or r.get("exitOccurredAt"))
-        if cutoff and dt and dt < cutoff:
-            continue
+        ts_raw = r.get("exitOccurredAt") or r.get("recordedAt") or r.get("signalGeneratedAt")
+        if days is not None:
+            dt = parse_iso_datetime(ts_raw)
+            if cutoff and dt and dt < cutoff:
+                continue
+        elif target_month is not None:
+            if _dt_to_trt_month(ts_raw) != target_month:
+                continue
         filtered.append(r)
 
     total_candidates = len(filtered)
@@ -151,7 +329,18 @@ def analyze_records(records, days=None):
         macro_cohort = r.get("macroGatingCohort", "MACRO_BLOCKED")
 
         rr = float(r.get("realizedR") or 0.0)
-        net_rr = float(r.get("netRealizedR") if r.get("netRealizedR") is not None else rr)
+        if r.get("netRealizedR") is not None and float(r.get("netRealizedR")) != rr:
+            net_rr = float(r.get("netRealizedR"))
+        else:
+            _pragma_root = r"C:\Users\piard\Desktop\PragmaProject"
+            if _pragma_root not in sys.path:
+                sys.path.insert(0, _pragma_root)
+            try:
+                from pragma.net_cost_model import estimate_trade_cost_r
+                _cost = estimate_trade_cost_r(symbol=symbol).total_cost_r if outcome in ["TP", "SL", "BE"] else 0.0
+            except Exception:
+                _cost = (0.10 if asset_class == "CRYPTO" else (0.17 if asset_class == "COMMODITY" else 0.12)) if outcome in ["TP", "SL", "BE"] else 0.0
+            net_rr = rr - _cost
 
         if outcome in ["TP", "SL", "BE"]:
             r_realized_net += rr
@@ -212,8 +401,15 @@ def analyze_records(records, days=None):
 
     profit_factor = (r_realized_gross_win / r_realized_gross_loss) if r_realized_gross_loss > 0 else (99.0 if r_realized_gross_win > 0 else 0.0)
 
+    if days is not None:
+        period_lbl = f"Son {days} Gün"
+    elif target_month is not None:
+        period_lbl = f"{target_month} (Ayın 1'inden Bugüne)"
+    else:
+        period_lbl = "Tüm Zamanlar"
+
     return {
-        "period": f"Son {days} Gün" if days else "Tüm Zamanlar",
+        "period": period_lbl,
         "total_candidates": total_candidates,
         "filled_trades": filled_trades,
         "fill_rate_pct": round(fill_rate, 1),
@@ -232,46 +428,73 @@ def analyze_records(records, days=None):
         "by_symbol": by_symbol
     }
 
-def format_telegram_message(stats):
+def format_telegram_message(stats, all_stats=None, user_stats=None):
     p = stats["period"]
     o = stats["outcomes"]
     nr = stats["net_r"]
-    r_emoji = "🟢" if nr > 0 else ("🔴" if nr < 0 else "⚪")
+    bm = stats.get("by_macro") or {}
+    ma = bm.get("MACRO_APPROVED") or {"tp": 0, "sl": 0, "be": 0, "net_r": 0.0}
+    mb = bm.get("MACRO_BLOCKED") or {"tp": 0, "sl": 0, "be": 0, "net_r": 0.0}
+    ma_fill = ma["tp"] + ma["sl"] + ma["be"]
+    mb_fill = mb["tp"] + mb["sl"] + mb["be"]
 
-    msg = f"<b>🌺 BEGONYA GÖLGE İŞLEM KARNESİ ({p})</b>\n"
-    msg += f"<i>Otonom SMC & Makro Motoru İcra Raporu</i>\n"
-    msg += "━━━━━━━━━━━━━━━━━━━━━\n"
-    msg += f"📊 <b>Toplam Sinyal:</b> {stats['total_candidates']}\n"
-    msg += f"⚡ <b>İşleme Giren (Fill):</b> {stats['filled_trades']} (%%{stats['fill_rate_pct']})\n"
-    msg += f"⏳ <b>Zaman Aşımı (Expired):</b> {o.get('EXPIRED', 0)}\n\n"
+    msg = f"<b>BEGONYA KLASIK - PERFORMANS KARNESI ({p})</b>\n"
+    msg += "<i>Kullanici Giris Portfoyu + Shadow Golge Motoru</i>\n"
+    msg += "---------------------\n"
 
-    msg += f"🎯 <b>TP (Kâr Al):</b> {o.get('TP', 0)}\n"
-    msg += f"🛡️ <b>BE (Başa Baş):</b> {o.get('BE', 0)}\n"
-    msg += f"🛑 <b>SL (Zarar Durdur):</b> {o.get('SL', 0)}\n"
-    msg += f"📈 <b>Kazanma Oranı (WinRate):</b> %{stats['win_rate_extended_pct']} (TP+BE) | %{stats['win_rate_strict_pct']} (Salt TP)\n\n"
+    if user_stats is not None:
+        u = user_stats
+        m_sign = "+" if u["month_net_r"] > 0 else ""
+        a_sign = "+" if u["all_net_r"] > 0 else ""
+        msg += "<b>1. KULLANICI KARNESI (Telegram Ile Iletilenler):</b>\n"
+        msg += f"<b>Bu Ay ({u['month']} | 1'inden Bugune):</b>\n"
+        msg += f" - TP: {u['month_tp']} | SL: {u['month_sl']} | Win: %{u['month_win_rate']} ({u['month_closed']} islem)\n"
+        msg += f" - Aylik Net: <b>{m_sign}{u['month_net_r']} R</b> ({'+' if u['month_net_pnl'] >= 0 else '-'}${abs(u['month_net_pnl']):.2f})\n"
+        if u.get("unnotified_month_closed", 0) > 0:
+            msg += f" - Not: 15M karti gizlenen / 1M teyidi gelmeyen {u['unnotified_month_closed']} ic takip haric tutuldu\n"
+        msg += "<b>Genel Toplam (Tum Zamanlar):</b>\n"
+        msg += f" - Genel TP: {u['all_tp']} | Genel SL: {u['all_sl']} | Win: %{u['all_win_rate']} ({u['all_closed']} islem)\n"
+        msg += f" - Genel Net: <b>{a_sign}{u['all_net_r']} R</b> ({'+' if u['all_net_pnl'] >= 0 else '-'}${abs(u['all_net_pnl']):.2f} | Kasa: ${u['current_balance']:,.2f})\n"
+        msg += f" - Acik: {u['open_positions']} | Izlenen Kurulum: {u['active_watches']}\n"
+        msg += "---------------------\n"
 
-    msg += f"{r_emoji} <b>Net Realized Getiri:</b> <b>{'+' if nr > 0 else ''}{nr} R</b>\n"
-    msg += f"💰 <b>Brüt Kâr:</b> +{stats['gross_win_r']} R | <b>Brüt Zarar:</b> -{stats['gross_loss_r']} R\n"
-    msg += f"⚖️ <b>Profit Factor:</b> {stats['profit_factor']}\n"
-    msg += "━━━━━━━━━━━━━━━━━━━━━\n"
+    msg += "<b>2. SHADOW GOLGE MOTORU (Arka Plan Simulasyon):</b>\n"
+    msg += f"<b>Bu Donem ({p}):</b>\n"
+    msg += f" - Makro Onayli: {ma_fill} Fill ({ma['tp']} TP / {ma['be']} BE / {ma['sl']} SL | {'+' if ma['net_r'] > 0 else ''}{round(ma['net_r'], 2)} R)\n"
+    msg += f" - Makro Engelli (Shadow Test): {mb_fill} Fill ({mb['tp']} TP / {mb['be']} BE / {mb['sl']} SL | {'+' if mb['net_r'] > 0 else ''}{round(mb['net_r'], 2)} R)\n"
+    msg += f" - Toplam Aday: {stats['total_candidates']} | Toplam Fill: {stats['filled_trades']} (%{stats['fill_rate_pct']}) | Exp: {o.get('EXPIRED', 0)}\n"
+    msg += f" - Kazanma (TP+BE / Salt): %{stats['win_rate_extended_pct']} | %{stats['win_rate_strict_pct']}\n"
+    msg += f" - Donem Net R: <b>{'+' if nr > 0 else ''}{nr} R</b> (Maliyetli: {'+' if stats['net_r_with_costs'] > 0 else ''}{stats['net_r_with_costs']} R)\n"
 
-    # Asset class
-    msg += "<b>🏛️ Varlık Sınıfı Dağılımı:</b>\n"
+    if all_stats is not None:
+        ao = all_stats["outcomes"]
+        anr = all_stats["net_r"]
+        abm = all_stats.get("by_macro") or {}
+        ama = abm.get("MACRO_APPROVED") or {"tp": 0, "sl": 0, "be": 0, "net_r": 0.0}
+        amb = abm.get("MACRO_BLOCKED") or {"tp": 0, "sl": 0, "be": 0, "net_r": 0.0}
+        ama_fill = ama["tp"] + ama["sl"] + ama["be"]
+        amb_fill = amb["tp"] + amb["sl"] + amb["be"]
+        msg += "\n<b>Shadow Genel Toplam (Tum Zamanlar):</b>\n"
+        msg += f" - Aday: {all_stats['total_candidates']} | Fill: {all_stats['filled_trades']} (Onayli: {ama_fill} / Engelli: {amb_fill})\n"
+        msg += f" - Genel TP: {ao.get('TP', 0)} | BE: {ao.get('BE', 0)} | SL: {ao.get('SL', 0)} | Win: %{all_stats['win_rate_strict_pct']}\n"
+        msg += f" - Genel Net R: <b>{'+' if anr > 0 else ''}{anr} R</b> (PF: {all_stats['profit_factor']})\n"
+
+    msg += "---------------------\n"
+    msg += f"<b>Varlik Sinifi ({p}):</b>\n"
     for asset, data in stats["by_asset"].items():
-        anr = round(data['net_r'], 2)
-        msg += f" • <b>{asset}:</b> {data['tp']} TP, {data['sl']} SL, {data['be']} BE | <b>{'+' if anr > 0 else ''}{anr} R</b>\n"
+        anr_a = round(data['net_r'], 2)
+        msg += f" - <b>{asset}:</b> {data['tp']} TP, {data['sl']} SL, {data['be']} BE | <b>{'+' if anr_a > 0 else ''}{anr_a} R</b>\n"
 
-    # Top symbols
     sorted_syms = sorted(stats["by_symbol"].items(), key=lambda x: x[1]["net_r"], reverse=True)
     winners = [f"{s} ({'+' if d['net_r']>0 else ''}{round(d['net_r'],1)}R)" for s, d in sorted_syms if d['net_r'] > 0][:4]
     losers = [f"{s} ({round(d['net_r'],1)}R)" for s, d in reversed(sorted_syms) if d['net_r'] < 0][:4]
 
-    msg += "\n<b>🏆 En Çok Kazandıranlar:</b>\n"
-    msg += f" {', '.join(winners) if winners else 'Henüz kâr yazan yok'}\n"
-    msg += "<b>⚠️ En Çok Kaybettirenler:</b>\n"
+    msg += "\n<b>Kazandiranlar:</b>\n"
+    msg += f" {', '.join(winners) if winners else 'Henuz kar yazan yok'}\n"
+    msg += "<b>Kaybettirenler:</b>\n"
     msg += f" {', '.join(losers) if losers else 'Stop yok'}\n"
-    msg += "━━━━━━━━━━━━━━━━━━━━━\n"
-    msg += f"⏱️ <i>Rapor Üretildi: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} TSİ</i>"
+    msg += "---------------------\n"
+    msg += f"<i>Rapor Uretildi: {datetime.datetime.now(TRT_TZ).strftime('%Y-%m-%d %H:%M:%S')} TSI</i>"
     return msg
 
 def format_markdown_table(stats):
@@ -280,41 +503,41 @@ def format_markdown_table(stats):
     nr = stats["net_r"]
     sign = "+" if nr > 0 else ""
 
-    md = f"""# 🌺 Begonya Gölge İşlem Karnesi ({p})
+    md = f"""# Begonya Golge Islem Karnesi ({p})
 
-### 📌 Genel Performans Özeti
-| Metrik | Değer |
+### Genel Performans Ozeti
+| Metrik | Deger |
 | :--- | :---: |
 | **Toplam Taranan Sinyal** | **{stats['total_candidates']}** |
-| **Tetiklenen / İşleme Giren** | **{stats['filled_trades']}** (%{stats['fill_rate_pct']} Dolum) |
-| **Zaman Aşımı / Pas (`EXPIRED`)** | **{o.get('EXPIRED', 0)}** |
-| **Tam Kâr Al (`TP`)** | **{o.get('TP', 0)}** |
-| **Başa Baş Koruma (`BE`)** | **{o.get('BE', 0)}** |
+| **Tetiklenen / Isleme Giren** | **{stats['filled_trades']}** (%{stats['fill_rate_pct']} Dolum) |
+| **Zaman Asimi / Pas (`EXPIRED`)** | **{o.get('EXPIRED', 0)}** |
+| **Tam Kar Al (`TP`)** | **{o.get('TP', 0)}** |
+| **Basa Bas Koruma (`BE`)** | **{o.get('BE', 0)}** |
 | **Zarar Durdur (`SL`)** | **{o.get('SL', 0)}** |
-| **Kazanma Oranı (TP + BE)** | **%{stats['win_rate_extended_pct']}** |
+| **Kazanma Orani (TP + BE)** | **%{stats['win_rate_extended_pct']}** |
 | **Salt Win Rate (TP / (TP+SL))** | **%{stats['win_rate_strict_pct']}** |
-| **Brüt Kâr (TP'lerden)** | **+{stats['gross_win_r']} R** |
-| **Brüt Zarar (SL'lerden)** | **-{stats['gross_loss_r']} R** |
+| **Brut Kar (TP'lerden)** | **+{stats['gross_win_r']} R** |
+| **Brut Zarar (SL'lerden)** | **-{stats['gross_loss_r']} R** |
 | **Net Realized Getiri** | **{sign}{nr} R** (Maliyetli: {stats['net_r_with_costs']} R) |
 | **Profit Factor** | **{stats['profit_factor']}** |
 
 ---
 
-### 🏛️ Varlık Sınıfı Kırılımı
-| Sınıf | İşlem (Fill) | TP | BE | SL | Expired | Net Getiri (R) |
+### Varlik Sinifi Kirilimi
+| Sinif | Islem (Fill) | TP | BE | SL | Expired | Net Getiri (R) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **FOREX** | {stats['by_asset']['FOREX']['tp'] + stats['by_asset']['FOREX']['sl'] + stats['by_asset']['FOREX']['be']} | {stats['by_asset']['FOREX']['tp']} | {stats['by_asset']['FOREX']['be']} | {stats['by_asset']['FOREX']['sl']} | {stats['by_asset']['FOREX']['exp']} | **{'+' if stats['by_asset']['FOREX']['net_r'] > 0 else ''}{round(stats['by_asset']['FOREX']['net_r'], 2)} R** |
 | **CRYPTO** | {stats['by_asset']['CRYPTO']['tp'] + stats['by_asset']['CRYPTO']['sl'] + stats['by_asset']['CRYPTO']['be']} | {stats['by_asset']['CRYPTO']['tp']} | {stats['by_asset']['CRYPTO']['be']} | {stats['by_asset']['CRYPTO']['sl']} | {stats['by_asset']['CRYPTO']['exp']} | **{'+' if stats['by_asset']['CRYPTO']['net_r'] > 0 else ''}{round(stats['by_asset']['CRYPTO']['net_r'], 2)} R** |
-| **COMMODITY (Altın)** | {stats['by_asset']['COMMODITY']['tp'] + stats['by_asset']['COMMODITY']['sl'] + stats['by_asset']['COMMODITY']['be']} | {stats['by_asset']['COMMODITY']['tp']} | {stats['by_asset']['COMMODITY']['be']} | {stats['by_asset']['COMMODITY']['sl']} | {stats['by_asset']['COMMODITY']['exp']} | **{'+' if stats['by_asset']['COMMODITY']['net_r'] > 0 else ''}{round(stats['by_asset']['COMMODITY']['net_r'], 2)} R** |
+| **COMMODITY (Altin)** | {stats['by_asset']['COMMODITY']['tp'] + stats['by_asset']['COMMODITY']['sl'] + stats['by_asset']['COMMODITY']['be']} | {stats['by_asset']['COMMODITY']['tp']} | {stats['by_asset']['COMMODITY']['be']} | {stats['by_asset']['COMMODITY']['sl']} | {stats['by_asset']['COMMODITY']['exp']} | **{'+' if stats['by_asset']['COMMODITY']['net_r'] > 0 else ''}{round(stats['by_asset']['COMMODITY']['net_r'], 2)} R** |
 
 ---
 
-### 🏆 Öne Çıkan Sembol Performansları
+### One Cikan Sembol Performanslari
 """
     sorted_syms = sorted([item for item in stats["by_symbol"].items() if item[1]["fill"] > 0], 
                          key=lambda x: x[1]["net_r"], reverse=True)
     
-    md += "| Sembol | İşlem Sayısı | TP | BE | SL | Expired | Net R |\n| :--- | :---: | :---: | :---: | :---: | :---: | :---: |\n"
+    md += "| Sembol | Islem Sayisi | TP | BE | SL | Expired | Net R |\n| :--- | :---: | :---: | :---: | :---: | :---: | :---: |\n"
     for sym, d in sorted_syms:
         r_str = f"{'+' if d['net_r'] > 0 else ''}{round(d['net_r'], 2)} R"
         md += f"| **{sym}** | {d['fill']} | {d['tp']} | {d['be']} | {d['sl']} | {d['exp']} | **{r_str}** |\n"
@@ -325,7 +548,7 @@ def send_telegram_alert(text):
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
-        print("[Telegram] UYARI: TELEGRAM_BOT_TOKEN veya TELEGRAM_CHAT_ID bulunamadı.")
+        print("[Telegram] UYARI: TELEGRAM_BOT_TOKEN veya TELEGRAM_CHAT_ID bulunamadi.")
         return False
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
@@ -344,25 +567,26 @@ def send_telegram_alert(text):
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode())
             if data.get("ok"):
-                print("[Telegram] ✅ Karne mesajı Telegram'a başarıyla iletildi.")
+                print("[Telegram] Karne mesaji Telegram'a basariyla iletildi.")
                 return True
             else:
-                print(f"[Telegram] ⚠️ Telegram API hatası: {data}")
+                print(f"[Telegram] Telegram API hatasi: {data}")
                 return False
     except Exception as e:
-        print(f"[Telegram] ❌ Mesaj gönderilemedi: {e}")
+        print(f"[Telegram] Mesaj gonderilemedi: {e}")
         return False
 
 def main():
     load_env()
     parser = argparse.ArgumentParser(description="Begonya Gölge İşlem Karnesi")
-    parser.add_argument("--days", type=int, default=30, help="Kaç günlük veri filtrelensin (varsayılan: 30)")
-    parser.add_argument("--all", action="store_true", help="Tüm zamanları kapsasın")
+    parser.add_argument("--days", type=int, default=None, help="Özel gün penceresi (belirtilmezse ayın 1'inden bugüne)")
+    parser.add_argument("--month", default=None, help="Ay filtresi YYYY-MM (varsayılan: bu ay TRT)")
+    parser.add_argument("--all", action="store_true", help="Dönem olarak tüm zamanları seç")
     parser.add_argument("--telegram", action="store_true", help="Karneni Telegram'a mesaj olarak ilet")
     parser.add_argument("--json", action="store_true", help="JSON formatında çıktı")
     args = parser.parse_args()
 
-    macro_path, outcome_path, active_path = find_evidence_files()
+    macro_path, outcome_path, active_path, user_shadow_path = find_evidence_files()
 
     if not macro_path and not outcome_path:
         print("[HATA] Kanıt kütükleri (macro-outcome-evidence.jsonl veya outcome-evidence.jsonl) bulunamadı.")
@@ -380,16 +604,23 @@ def main():
                 except Exception:
                     pass
 
-    days = None if args.all else args.days
-    stats = analyze_records(records, days=days)
+    target_month = args.month or datetime.datetime.now(TRT_TZ).strftime("%Y-%m")
+    if args.all:
+        stats = analyze_records(records, days=None, target_month=None)
+    elif args.days is not None:
+        stats = analyze_records(records, days=args.days, target_month=None)
+    else:
+        stats = analyze_records(records, days=None, target_month=target_month)
+    all_stats = analyze_records(records, days=None, target_month=None)
+    user_stats = analyze_user_shadow(user_shadow_path, target_month=target_month)
 
     if args.json:
-        print(json.dumps(stats, indent=2, ensure_ascii=False))
+        print(json.dumps({"monthly": stats, "all_time": all_stats, "user_shadow": user_stats}, indent=2, ensure_ascii=False))
     else:
         print(format_markdown_table(stats))
 
     if args.telegram:
-        tg_text = format_telegram_message(stats)
+        tg_text = format_telegram_message(stats, all_stats=all_stats, user_stats=user_stats)
         send_telegram_alert(tg_text)
 
 if __name__ == "__main__":

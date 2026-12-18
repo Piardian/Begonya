@@ -263,8 +263,24 @@ export function evaluate1mChochRetestBosEntry(
   let breakerHigh = 0;
   let breakerLow = 0;
 
+  let runningPriorLow = Infinity;
+  let runningPriorHigh = -Infinity;
+  let runningChochCandle: StoredCandle = window1m[touchIdx];
+
   for (let i = touchIdx; i < window1m.length; i++) {
     const c = window1m[i];
+
+    if (i > touchIdx) {
+      const prev = window1m[i - 1];
+      if (prev.low < runningPriorLow) {
+        runningPriorLow = prev.low;
+        if (!isLong) runningChochCandle = prev;
+      }
+      if (prev.high > runningPriorHigh) {
+        runningPriorHigh = prev.high;
+        if (isLong) runningChochCandle = prev;
+      }
+    }
 
     // Invalidation check
     const breached = isLong ? c.close < invalidationLevel : c.close > invalidationLevel;
@@ -277,35 +293,28 @@ export function evaluate1mChochRetestBosEntry(
 
     // A) Detect 1M Sweep
     if (sweepIdx === -1 && i >= touchIdx + 1) {
-      const priorBars = window1m.slice(touchIdx, i);
-      if (priorBars.length >= 1) {
-        const range = c.high - c.low;
-        if (range > 0) {
-          if (isLong) {
-            const priorLow = Math.min(...priorBars.map(b => b.low));
-            if (c.low < priorLow) {
-              const lowerWick = Math.min(c.open, c.close) - c.low;
-              if (lowerWick / range >= 0.25 || c.close >= priorLow) {
-                sweepIdx = i;
-                sweepExtreme = c.low;
-                chochLevel = Math.max(...priorBars.map(b => b.high));
-                const bbCandle = priorBars.find(b => b.high === chochLevel) || c;
-                breakerHigh = bbCandle.high;
-                breakerLow = bbCandle.low;
-              }
+      const range = c.high - c.low;
+      if (range > 0) {
+        if (isLong) {
+          if (c.low < runningPriorLow) {
+            const lowerWick = Math.min(c.open, c.close) - c.low;
+            if (lowerWick / range >= 0.25 || c.close >= runningPriorLow) {
+              sweepIdx = i;
+              sweepExtreme = c.low;
+              chochLevel = runningPriorHigh;
+              breakerHigh = runningChochCandle.high;
+              breakerLow = runningChochCandle.low;
             }
-          } else {
-            const priorHigh = Math.max(...priorBars.map(b => b.high));
-            if (c.high > priorHigh) {
-              const upperWick = c.high - Math.max(c.open, c.close);
-              if (upperWick / range >= 0.25 || c.close <= priorHigh) {
-                sweepIdx = i;
-                sweepExtreme = c.high;
-                chochLevel = Math.min(...priorBars.map(b => b.low));
-                const bbCandle = priorBars.find(b => b.low === chochLevel) || c;
-                breakerHigh = bbCandle.high;
-                breakerLow = bbCandle.low;
-              }
+          }
+        } else {
+          if (c.high > runningPriorHigh) {
+            const upperWick = c.high - Math.max(c.open, c.close);
+            if (upperWick / range >= 0.25 || c.close <= runningPriorHigh) {
+              sweepIdx = i;
+              sweepExtreme = c.high;
+              chochLevel = runningPriorLow;
+              breakerHigh = runningChochCandle.high;
+              breakerLow = runningChochCandle.low;
             }
           }
         }
@@ -318,11 +327,9 @@ export function evaluate1mChochRetestBosEntry(
         // Deeper sweep occurred: update sweep extreme and recalculate chochLevel / breaker block
         sweepExtreme = isLong ? c.low : c.high;
         sweepIdx = i;
-        const priorBars = window1m.slice(touchIdx, i);
-        chochLevel = isLong ? Math.max(...priorBars.map(b => b.high)) : Math.min(...priorBars.map(b => b.low));
-        const bbCandle = priorBars.find(b => isLong ? b.high === chochLevel : b.low === chochLevel) || c;
-        breakerHigh = bbCandle.high;
-        breakerLow = bbCandle.low;
+        chochLevel = isLong ? runningPriorHigh : runningPriorLow;
+        breakerHigh = runningChochCandle.high;
+        breakerLow = runningChochCandle.low;
         continue;
       }
 

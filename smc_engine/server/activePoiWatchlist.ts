@@ -41,6 +41,7 @@ export class ActivePoiWatchlist {
   private dataDir: string;
   private records: Map<string, ActivePoiRecord> = new Map();
   private loaded = false;
+  private saveTimeout: NodeJS.Timeout | null = null;
 
   /**
    * Intraday / Swing POI Watchlist TTL (72 Hours).
@@ -122,7 +123,7 @@ export class ActivePoiWatchlist {
     };
 
     this.records.set(id, record);
-    this.save();
+    this.saveDebounced();
     return record;
   }
 
@@ -245,8 +246,14 @@ export class ActivePoiWatchlist {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         this.records.clear();
+        const now = Date.now();
+        const maxRetentionMs = ActivePoiWatchlist.DEFAULT_TTL_MS + 6 * 60 * 60 * 1000;
         for (const item of parsed) {
           if (item && item.id) {
+            // Drop ancient expired records
+            if (now - item.formedTimestamp > maxRetentionMs) {
+              continue;
+            }
             this.records.set(item.id, item);
           }
         }
@@ -259,7 +266,25 @@ export class ActivePoiWatchlist {
     }
   }
 
+  public saveDebounced(delayMs = 1500): void {
+    if (process.env.IS_BACKTEST === 'true') {
+      return;
+    }
+    if (this.saveTimeout) {
+      return;
+    }
+    this.saveTimeout = setTimeout(() => {
+      this.saveTimeout = null;
+      this.save();
+    }, delayMs);
+    this.saveTimeout.unref?.();
+  }
+
   public save(): void {
+    if (this.saveTimeout) {
+      clearTimeout(this.saveTimeout);
+      this.saveTimeout = null;
+    }
     if (process.env.IS_BACKTEST === 'true') {
       return;
     }

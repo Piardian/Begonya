@@ -1,7 +1,7 @@
 // Begonya Manual Replay - Client Application Logic
 (function() {
   let sessionId = null;
-  let activeSymbol = "EURUSD";
+  let activeSymbol = "NAS100";
   let activeTimeframe = "15m";
   let isPlaying = false;
   let playInterval = null;
@@ -15,6 +15,15 @@
   let entryPriceLine = null;
   let slPriceLine = null;
   let tpPriceLine = null;
+  let model1PriceLines = [];
+  let model1MarkersPlugin = null;
+  let latestScannerState = null;
+  let latestCandleMaxSec = null;
+  let sessionBoxCanvas = null;
+  let activeDrawTool = "cursor";
+  let drawDraft = null;
+  let manualDrawings = [];
+  let lastBalance = 10000.0;
 
   let currentDirection = "BUY";
   let currentOrderType = "MARKET";
@@ -23,7 +32,7 @@
   let pendingOrderDraft = null;
   let activePositionForChart = null;
   let orderLineDragChanged = false;
-  function pricePrecision(symbol = activeSymbol) { if (symbol.endsWith("JPY")) return 3; if (["BTCUSD", "ETHUSD", "SOLUSD", "XAUUSD"].includes(symbol)) return 2; return 5; }
+  function pricePrecision(symbol = activeSymbol) { if (symbol.endsWith("JPY")) return 3; if (["BTCUSD", "ETHUSD", "SOLUSD", "XAUUSD", "NAS100", "MNQ"].includes(symbol) || symbol.startsWith("BLIND_NAS100")) return 2; return 5; }
   function formatPrice(value) { return Number(value).toFixed(pricePrecision()); }
 
   // Elements
@@ -115,6 +124,10 @@
       wickDownColor: '#ef5350',
       priceFormat: { type: 'price', precision: pricePrecision(), minMove: Math.pow(10, -pricePrecision()) },
     });
+    if (typeof LightweightCharts.createSeriesMarkers === "function") {
+      model1MarkersPlugin = LightweightCharts.createSeriesMarkers(candleSeries, []);
+    }
+    initSessionBoxCanvas(container);
     initDraggableOrderLines(container);
     initChartScaleControls();
 
@@ -247,6 +260,8 @@
       const data = await api(`/api/session/${sessionId}/candles?timeframe=${activeTimeframe}&include_forming=true`);
       if (candleSeries && data.candles) {
         candleSeries.setData(data.candles);
+        latestCandleMaxSec = data.candles.length ? data.candles[data.candles.length - 1].time : null;
+        renderModel1ChartOverlays(latestScannerState);
       }
     } catch (err) {
       console.error("Error loading candles:", err);
@@ -331,6 +346,8 @@
 
   function updateUI(snapshot) {
     if (!snapshot) return;
+    if (snapshot.balance != null) lastBalance = Number(snapshot.balance);
+    renderModel1Scanner(snapshot);
 
     // Clock
     currentClockMs = snapshot.clock.current_time;
@@ -342,7 +359,7 @@
     macroRiskVal.textContent = m.volatility_risk_score ?? "--";
     macroMultVal.textContent = m.recommended_risk_multiplier != null ? `${m.recommended_risk_multiplier}x` : "--";
     const pitVerified = m.status === "AVAILABLE" && m.as_of_verified === true;
-    macroVerifiedBadge.textContent = pitVerified ? "● PIT Verified" : "● PIT Unverified / Unavailable";
+    macroVerifiedBadge.textContent = pitVerified ? "● PIT Doğrulandı" : "● PIT Doğrulanmadı / Yok";
     macroVerifiedBadge.style.color = pitVerified ? "var(--accent-green)" : "var(--accent-yellow)";
 
     macroGateBadge.className = "gate-badge " + (
@@ -683,8 +700,520 @@
     }
   }
 
+  async function refreshSymbolsDropdown() {
+    if (!symbolSelect) return;
+    try {
+      const data = await api("/api/symbols");
+      const items = data.symbols || [];
+      if (!items.length) return;
+      symbolSelect.replaceChildren();
+      for (const item of items) {
+        const opt = document.createElement("option");
+        opt.value = item.symbol;
+        opt.textContent = `${item.symbol} (${item.name})`;
+        symbolSelect.appendChild(opt);
+      }
+      symbolSelect.value = items[0].symbol;
+      activeSymbol = items[0].symbol;
+    } catch (err) {
+      console.error("Could not refresh symbols:", err);
+    }
+  }
+
+  function initSessionBoxCanvas(container) {
+    if (!container) return;
+    sessionBoxCanvas = document.createElement("canvas");
+    sessionBoxCanvas.id = "session-box-overlay";
+    sessionBoxCanvas.style.cssText = "position:absolute; inset:0; pointer-events:none; z-index:4;";
+    container.style.position = "relative";
+    container.appendChild(sessionBoxCanvas);
+
+    const redraw = () => drawSessionBoxes(latestScannerState);
+    chart.timeScale().subscribeVisibleTimeRangeChange(redraw);
+    chart.subscribeCrosshairMove(redraw);
+    window.addEventListener("resize", redraw);
+
+    // Interactive Drawing Tools (H-Line, Finite Ray, Fibonacci, SL/TP 2R Calculator)
+    const toolButtons = document.querySelectorAll(".draw-tool-btn");
+    const rrReadout = document.getElementById("rr-calc-readout");
+    const clearBtn = document.getElementById("btn-clear-drawings");
+
+    function setDrawTool(tool) {
+      activeDrawTool = tool;
+      drawDraft = null;
+      toolButtons.forEach(b => b.classList.toggle("active", b.dataset.tool === tool));
+      sessionBoxCanvas.style.pointerEvents = (tool === "cursor") ? "none" : "auto";
+      sessionBoxCanvas.style.cursor = (tool === "cursor") ? "default" : "crosshair";
+      redraw();
+    }
+
+    toolButtons.forEach(btn => {
+      btn.addEventListener("click", () => setDrawTool(btn.dataset.tool || "cursor"));
+    });
+
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        manualDrawings = [];
+        drawDraft = null;
+        if (rrReadout) rrReadout.textContent = "";
+        redraw();
+      });
+    }
+
+    function coordToPoint(e) {
+      const rect = sessionBoxCanvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const time = chart.timeScale().coordinateToTime(x);
+      const price = candleSeries.coordinateToPrice(y);
+      if (time == null || price == null || !Number.isFinite(price)) return null;
+      return { time: Number(time), price: Number(price), x, y };
+    }
+
+    sessionBoxCanvas.addEventListener("mousemove", (e) => {
+      if (activeDrawTool === "cursor" || !drawDraft) return;
+      const pt = coordToPoint(e);
+      if (pt) {
+        drawDraft.p2 = pt;
+        redraw();
+      }
+    });
+
+    sessionBoxCanvas.addEventListener("click", (e) => {
+      if (activeDrawTool === "cursor") return;
+      const pt = coordToPoint(e);
+      if (!pt) return;
+
+      if (activeDrawTool === "hline") {
+        manualDrawings.push({ type: "hline", p1: pt });
+        setDrawTool("cursor");
+        return;
+      }
+
+      if (!drawDraft) {
+        drawDraft = { type: activeDrawTool, p1: pt, p2: pt };
+        redraw();
+      } else {
+        drawDraft.p2 = pt;
+        manualDrawings.push(drawDraft);
+        if (drawDraft.type === "rr") {
+          const entry = drawDraft.p1.price;
+          const sl = drawDraft.p2.price;
+          const stopPts = Math.abs(entry - sl);
+          const dir = entry > sl ? "BUY" : "SELL";
+          const tp = dir === "BUY" ? entry + 2.0 * stopPts : entry - 2.0 * stopPts;
+          const riskUsd = lastBalance * 0.004; // %0.40 locked Model-1 risk
+          const warn = stopPts < 12.0 ? " [MIN 12pt!]" : "";
+          if (rrReadout) {
+            rrReadout.textContent = `${dir} | Giriş=${entry.toFixed(2)} | SL=${sl.toFixed(2)} (${stopPts.toFixed(1)}pt${warn}) | 2R TP=${tp.toFixed(2)} | Risk=$${riskUsd.toFixed(2)}`;
+          }
+          // Auto-fill order form & Model-1 card
+          if (inputSl) inputSl.value = sl.toFixed(2);
+          if (inputTp) inputTp.value = tp.toFixed(2);
+          if (inputRiskPct) inputRiskPct.value = "0.40";
+          const m1Stop = document.getElementById("m1-stop-pts");
+          const m1Dir = document.getElementById("m1-dir");
+          if (m1Stop) m1Stop.value = Math.max(12, stopPts).toFixed(1);
+          if (m1Dir) m1Dir.value = dir;
+          if (dir === "BUY" && toggleBuy) toggleBuy.click();
+          if (dir === "SELL" && toggleSell) toggleSell.click();
+        }
+        drawDraft = null;
+        setDrawTool("cursor");
+      }
+    });
+  }
+
+  function drawManualShapes(ctx, ts, w) {
+    const allShapes = drawDraft ? [...manualDrawings, drawDraft] : manualDrawings;
+    for (const sh of allShapes) {
+      if (sh.type === "hline") {
+        const y = candleSeries.priceToCoordinate(sh.p1.price);
+        if (y == null) continue;
+        ctx.strokeStyle = "#facc15";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+        ctx.fillStyle = "#facc15";
+        ctx.font = "bold 10px sans-serif";
+        ctx.fillText(`H: ${sh.p1.price.toFixed(2)}`, 8, y - 4);
+      } else if (sh.type === "ray") {
+        const x1 = ts.timeToCoordinate(sh.p1.time);
+        const y1 = candleSeries.priceToCoordinate(sh.p1.price);
+        const x2 = ts.timeToCoordinate(sh.p2.time);
+        const y2 = candleSeries.priceToCoordinate(sh.p2.price);
+        if (x1 == null || y1 == null || x2 == null || y2 == null) continue;
+        ctx.strokeStyle = "#60a5fa";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      } else if (sh.type === "fib") {
+        const x1 = ts.timeToCoordinate(sh.p1.time);
+        const x2 = ts.timeToCoordinate(sh.p2.time);
+        if (x1 == null || x2 == null) continue;
+        const leftX = Math.min(x1, x2);
+        const rightX = Math.max(x1, x2, leftX + 60);
+        const diff = sh.p2.price - sh.p1.price;
+        const levels = [
+          { r: 0.0, c: "#94a3b8" },
+          { r: 0.382, c: "#38bdf8" },
+          { r: 0.5, c: "#facc15" },
+          { r: 0.618, c: "#22c55e" },
+          { r: 0.705, c: "#a855f7" },
+          { r: 0.786, c: "#fb7185" },
+          { r: 1.0, c: "#94a3b8" },
+        ];
+        for (const lv of levels) {
+          const px = sh.p2.price - diff * lv.r;
+          const y = candleSeries.priceToCoordinate(px);
+          if (y == null) continue;
+          ctx.strokeStyle = lv.c;
+          ctx.lineWidth = lv.r === 0.618 || lv.r === 0.5 ? 1.5 : 1;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(leftX, y);
+          ctx.lineTo(rightX, y);
+          ctx.stroke();
+          ctx.fillStyle = lv.c;
+          ctx.font = "bold 10px sans-serif";
+          ctx.fillText(`${lv.r.toFixed(3)} (${px.toFixed(2)})`, rightX + 4, y + 3);
+        }
+        ctx.setLineDash([]);
+      } else if (sh.type === "rr") {
+        const x1 = ts.timeToCoordinate(sh.p1.time);
+        const x2 = ts.timeToCoordinate(sh.p2.time);
+        const entry = sh.p1.price;
+        const sl = sh.p2.price;
+        const stopPts = Math.abs(entry - sl);
+        const isBuy = entry > sl;
+        const tp = isBuy ? entry + 2.0 * stopPts : entry - 2.0 * stopPts;
+        const yEn = candleSeries.priceToCoordinate(entry);
+        const ySl = candleSeries.priceToCoordinate(sl);
+        const yTp = candleSeries.priceToCoordinate(tp);
+        if (x1 == null || x2 == null || yEn == null || ySl == null || yTp == null) continue;
+        const boxX = Math.min(x1, x2);
+        const boxW = Math.max(80, Math.abs(x2 - x1));
+        // Risk box (red)
+        ctx.fillStyle = "rgba(239, 83, 80, 0.20)";
+        ctx.fillRect(boxX, Math.min(yEn, ySl), boxW, Math.abs(ySl - yEn));
+        // Reward 2R box (green)
+        ctx.fillStyle = "rgba(38, 166, 154, 0.20)";
+        ctx.fillRect(boxX, Math.min(yEn, yTp), boxW, Math.abs(yTp - yEn));
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 10px sans-serif";
+        ctx.fillText(`TP 2R: ${tp.toFixed(2)}`, boxX + 4, yTp + (isBuy ? 12 : -4));
+        ctx.fillText(`SL (${stopPts.toFixed(1)}pt): ${sl.toFixed(2)}`, boxX + 4, ySl + (isBuy ? -4 : 12));
+      }
+    }
+  }
+
+  function drawSessionBoxes(sc) {
+    if (!sessionBoxCanvas || !chart || !candleSeries) return;
+    const container = sessionBoxCanvas.parentElement;
+    if (!container) return;
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    if (sessionBoxCanvas.width !== w || sessionBoxCanvas.height !== h) {
+      sessionBoxCanvas.width = w;
+      sessionBoxCanvas.height = h;
+    }
+    const ctx = sessionBoxCanvas.getContext("2d");
+    ctx.clearRect(0, 0, w, h);
+    const ts = chart.timeScale();
+    if (sc && sc.session_boxes && sc.session_boxes.length) {
+      const tfMap = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 };
+      const tfSec = tfMap[activeTimeframe] || 900;
+
+      for (const box of sc.session_boxes) {
+        const t1 = Math.floor((Number(box.start_ms) / 1000) / tfSec) * tfSec;
+        const t2 = Math.floor((Number(box.end_ms) / 1000) / tfSec) * tfSec;
+        const x1 = ts.timeToCoordinate(t1);
+        const x2Raw = ts.timeToCoordinate(t2);
+        const yTop = candleSeries.priceToCoordinate(Number(box.high));
+        const yBot = candleSeries.priceToCoordinate(Number(box.low));
+        if (x1 == null || x2Raw == null || yTop == null || yBot == null) continue;
+
+        const xLeft = Math.min(x1, x2Raw) - 4;
+        const xRight = Math.max(x1, x2Raw) + 8;
+        const rectW = Math.max(6, xRight - xLeft);
+        const rectH = Math.max(2, yBot - yTop);
+
+        ctx.fillStyle = box.fill_color || "rgba(56, 189, 248, 0.12)";
+        ctx.fillRect(xLeft, yTop, rectW, rectH);
+        ctx.strokeStyle = box.border_color || "#38bdf8";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(xLeft, yTop, rectW, rectH);
+
+        ctx.fillStyle = box.border_color || "#38bdf8";
+        ctx.font = "bold 10px sans-serif";
+        ctx.fillText(box.label || "", xLeft + 4, Math.max(12, yTop + 11));
+
+        // Vertical dashed lines at NY Killzone boundaries (09:30 ET and 11:30 ET)
+        if (String(box.id || "").endsWith("_NY_KZ")) {
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = "#22c55e";
+          ctx.beginPath();
+          ctx.moveTo(x1, 0);
+          ctx.lineTo(x1, h);
+          ctx.stroke();
+          ctx.fillStyle = "#22c55e";
+          ctx.fillText("09:30 ET", x1 + 3, 14);
+
+          ctx.strokeStyle = "#eab308";
+          ctx.beginPath();
+          ctx.moveTo(x2Raw, 0);
+          ctx.lineTo(x2Raw, h);
+          ctx.stroke();
+          ctx.fillStyle = "#eab308";
+          ctx.fillText("11:30 ET", x2Raw + 3, 14);
+          ctx.restore();
+        }
+      }
+    }
+    // Draw active Model-1 FVG zone on chart if detected
+    if (sc && sc.model1_pipeline && sc.model1_pipeline.fvg) {
+      const fvg = sc.model1_pipeline.fvg;
+      const fx = ts.timeToCoordinate(Math.floor((Number(fvg.start_ms) / 1000) / (({ "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 })[activeTimeframe] || 900)) * (({ "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 })[activeTimeframe] || 900));
+      const fy1 = candleSeries.priceToCoordinate(Number(fvg.top));
+      const fy2 = candleSeries.priceToCoordinate(Number(fvg.bottom));
+      if (fx != null && fy1 != null && fy2 != null) {
+        const fw = Math.max(60, w - fx - 60);
+        ctx.fillStyle = fvg.direction === "BUY" ? "rgba(34, 197, 94, 0.22)" : "rgba(239, 83, 80, 0.22)";
+        ctx.fillRect(fx, Math.min(fy1, fy2), fw, Math.max(2, Math.abs(fy2 - fy1)));
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 10px sans-serif";
+        ctx.fillText(`FVG (${fvg.direction})`, fx + 4, Math.min(fy1, fy2) + 11);
+      }
+    }
+    // Draw short finite dashed liquidity lines (PDH, PDL, PD Open, Asya/Londra H/L, EQH/EQL)
+    if (sc) {
+      const tfMap = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 };
+      const tfSec = tfMap[activeTimeframe] || 900;
+      const anchorXRaw = latestCandleMaxSec != null ? ts.timeToCoordinate(latestCandleMaxSec) : null;
+      const rightEdge = anchorXRaw != null ? Math.min(w - 70, anchorXRaw + 24) : (w - 80);
+      const shortLen = 95;
+
+      const drawFiniteLine = (price, label, color, startTsMs = null) => {
+        if (price == null || !Number.isFinite(Number(price))) return;
+        const y = candleSeries.priceToCoordinate(Number(price));
+        if (y == null) return;
+        let xStart = rightEdge - shortLen;
+        if (startTsMs != null) {
+          const sx = ts.timeToCoordinate(Math.floor((Number(startTsMs) / 1000) / tfSec) * tfSec);
+          if (sx != null) xStart = Math.max(8, Math.min(sx, rightEdge - 35));
+        }
+        const xEnd = Math.max(xStart + 35, rightEdge);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(xStart, y);
+        ctx.lineTo(xEnd, y);
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.font = "bold 10px sans-serif";
+        ctx.fillText(`${label} ${Number(price).toFixed(1)}`, xEnd + 4, y + 3);
+        ctx.restore();
+      };
+
+      const lv = sc.locked_levels || {};
+      drawFiniteLine(lv.PDH, "PDH", "#f59e0b");
+      drawFiniteLine(lv.PDL, "PDL", "#f59e0b");
+      drawFiniteLine(lv.PD_OPEN, "PD Open", "#a855f7");
+      drawFiniteLine(lv.ASIA_HIGH, "Asya H", "#38bdf8");
+      drawFiniteLine(lv.ASIA_LOW, "Asya L", "#38bdf8");
+      drawFiniteLine(lv.LONDON_HIGH, "Lon H", "#c084fc");
+      drawFiniteLine(lv.LONDON_LOW, "Lon L", "#c084fc");
+
+      for (const eq of (sc.equal_highs || []).slice(-2)) {
+        drawFiniteLine(eq.price, "EQH", "#fb7185", eq.ts_ms);
+      }
+      for (const eq of (sc.equal_lows || []).slice(-2)) {
+        drawFiniteLine(eq.price, "EQL", "#34d399", eq.ts_ms);
+      }
+    }
+    drawManualShapes(ctx, ts, w);
+  }
+
+  function renderModel1ChartOverlays(sc) {
+    if (!candleSeries) return;
+    // Clear any legacy full-width price lines so chart stays clean
+    for (const pl of model1PriceLines) {
+      try { candleSeries.removePriceLine(pl); } catch (_) {}
+    }
+    model1PriceLines = [];
+
+    if (!sc) {
+      if (model1MarkersPlugin) model1MarkersPlugin.setMarkers([]);
+      drawSessionBoxes(null);
+      return;
+    }
+
+    // 2) Draw Sweep, EQH/EQL, & Session markers snapped to active timeframe bucket
+    if (model1MarkersPlugin) {
+      const tfMap = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400 };
+      const tfSec = tfMap[activeTimeframe] || 900;
+      const markers = [];
+
+      for (const ev of (sc.session_events || [])) {
+        const t = Math.floor((Number(ev.timestamp_ms) / 1000) / tfSec) * tfSec;
+        if (latestCandleMaxSec != null && t > latestCandleMaxSec) continue;
+        markers.push({
+          time: t,
+          position: "aboveBar",
+          color: ev.color || "#38bdf8",
+          shape: "circle",
+          text: ev.label,
+        });
+      }
+
+      for (const eq of (sc.equal_highs || [])) {
+        const t = Math.floor((Number(eq.ts_ms) / 1000) / tfSec) * tfSec;
+        if (latestCandleMaxSec != null && t > latestCandleMaxSec) continue;
+        markers.push({ time: t, position: "aboveBar", color: "#fb7185", shape: "square", text: "EQH" });
+      }
+      for (const eq of (sc.equal_lows || [])) {
+        const t = Math.floor((Number(eq.ts_ms) / 1000) / tfSec) * tfSec;
+        if (latestCandleMaxSec != null && t > latestCandleMaxSec) continue;
+        markers.push({ time: t, position: "belowBar", color: "#34d399", shape: "square", text: "EQL" });
+      }
+
+      for (const al of (sc.all_alerts || sc.recent_alerts || [])) {
+        const t = Math.floor((Number(al.timestamp_ms) / 1000) / tfSec) * tfSec;
+        if (latestCandleMaxSec != null && t > latestCandleMaxSec) continue;
+        const isBear = al.sweep_direction === "BEARISH_SWEEP";
+        markers.push({
+          time: t,
+          position: isBear ? "aboveBar" : "belowBar",
+          color: isBear ? "#ef5350" : "#26a69a",
+          shape: isBear ? "arrowDown" : "arrowUp",
+          text: `SWEEP ${al.level_name}`,
+        });
+      }
+
+      markers.sort((a, b) => a.time - b.time);
+      model1MarkersPlugin.setMarkers(markers);
+    }
+
+    drawSessionBoxes(sc);
+  }
+
+  function renderModel1Scanner(snapshot) {
+    const sc = snapshot && snapshot.model1_scanner;
+    latestScannerState = sc || null;
+    renderModel1ChartOverlays(latestScannerState);
+    const nyTimeEl = document.getElementById("m1-ny-time");
+    const pdhlEl = document.getElementById("m1-pdhl");
+    const alhlEl = document.getElementById("m1-alhl");
+    const guardsEl = document.getElementById("m1-guards");
+    const badgeEl = document.getElementById("m1-window-badge");
+    const alertsEl = document.getElementById("m1-alerts-box");
+    if (!nyTimeEl) return;
+    if (!sc) {
+      nyTimeEl.textContent = "Tarayıcı pasif (NAS100 dışı)";
+      if (badgeEl) badgeEl.textContent = "KAPALI";
+      return;
+    }
+    nyTimeEl.textContent = sc.ny_time_et || "--";
+    const lv = sc.locked_levels || {};
+    pdhlEl.textContent = `${lv.PDH != null ? lv.PDH.toFixed(2) : "--"} / ${lv.PDL != null ? lv.PDL.toFixed(2) : "--"}`;
+    alhlEl.textContent = `${lv.ASIA_LONDON_HIGH != null ? lv.ASIA_LONDON_HIGH.toFixed(2) : "--"} / ${lv.ASIA_LONDON_LOW != null ? lv.ASIA_LONDON_LOW.toFixed(2) : "--"}`;
+    guardsEl.textContent = `${sc.trades_today}/1 • ${Number(sc.weekly_net_r || 0).toFixed(2)}R${sc.weekly_locked ? " [HAFTALIK KİLİT]" : ""}`;
+    if (badgeEl) {
+      badgeEl.textContent = sc.event_freeze ? "HABER KİLİDİ" : (sc.in_entry_window ? "09:30-11:30 AÇIK" : "BEKLE");
+      badgeEl.className = "gate-badge " + (sc.event_freeze ? "short" : (sc.in_entry_window ? "long" : "unavailable"));
+    }
+    if (alertsEl) {
+      const list = sc.recent_alerts || [];
+      alertsEl.textContent = list.length ? list.slice(-3).reverse().map(a => a.message).join(" | ") : "Henüz sweep uyarısı yok (09:30–11:30 ET)";
+    }
+    // Render sequential 5-step Model-1 pipeline & live score
+    const pipe = sc.model1_pipeline || {};
+    const scoreEl = document.getElementById("m1-live-score");
+    const stepsEl = document.getElementById("m1-pipeline-steps");
+    if (scoreEl) {
+      const scVal = Number(pipe.score || 0);
+      const dirTxt = pipe.direction ? ` (${pipe.direction} • ${pipe.poi_name || ""})` : "";
+      scoreEl.textContent = `${scVal} / 5${dirTxt}`;
+      scoreEl.style.color = scVal >= 4 ? "#22c55e" : (scVal >= 2 ? "#f5c542" : "#94a3b8");
+      const m1ScoreInp = document.getElementById("m1-score");
+      if (m1ScoreInp && scVal > 0) m1ScoreInp.value = String(scVal);
+    }
+    if (stepsEl) {
+      stepsEl.replaceChildren();
+      for (const st of (pipe.steps || [])) {
+        const d = document.createElement("div");
+        d.textContent = `${st.done ? "✅" : "⬜"} ${st.label}`;
+        d.style.color = st.done ? "#22c55e" : "#64748b";
+        d.style.fontWeight = st.done ? "700" : "400";
+        stepsEl.appendChild(d);
+      }
+    }
+  }
+
+  async function logModel1Decision(decision) {
+    if (!sessionId) return;
+    const payload = {
+      blind_id: (document.getElementById("m1-blind-id")?.value || activeSymbol || "").trim(),
+      direction: document.getElementById("m1-dir")?.value || "BUY",
+      htf_poi: (document.getElementById("m1-htf-poi")?.value || "").trim(),
+      decision,
+      pass_reason: (document.getElementById("m1-pass-reason")?.value || "").trim(),
+      score_5: Number(document.getElementById("m1-score")?.value || 0),
+      stop_pts: Number(document.getElementById("m1-stop-pts")?.value || 12),
+      notes: (document.getElementById("m1-notes")?.value || "").trim(),
+    };
+    try {
+      const res = await api(`/api/session/${sessionId}/model1/log`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res && res.snapshot) renderModel1Scanner(res.snapshot);
+      alert(`Kaydedildi (${decision}): raw_r=${res.logged.raw_r}`);
+    } catch (err) {
+      alert("Kayıt hatası: " + err.message);
+    }
+  }
+
+  document.getElementById("btn-m1-log-girildi")?.addEventListener("click", () => logModel1Decision("GIRILDI"));
+  document.getElementById("btn-m1-log-pas")?.addEventListener("click", () => logModel1Decision("PAS"));
+
+  // Checklist Modal
+  const checklistModal = document.getElementById("checklist-modal");
+  document.getElementById("btn-checklist")?.addEventListener("click", () => {
+    if (checklistModal) checklistModal.style.display = "flex";
+  });
+  document.getElementById("btn-close-checklist")?.addEventListener("click", () => {
+    if (checklistModal) checklistModal.style.display = "none";
+  });
+  document.getElementById("btn-reset-checklist")?.addEventListener("click", () => {
+    document.querySelectorAll(".chk-m1").forEach(cb => { cb.checked = false; });
+  });
+  checklistModal?.addEventListener("click", (e) => {
+    if (e.target === checklistModal) checklistModal.style.display = "none";
+  });
+  document.getElementById("btn-m1-export-csv")?.addEventListener("click", async () => {
+    if (!sessionId) return;
+    try {
+      const res = await api(`/api/session/${sessionId}/model1/export-csv`);
+      alert(`CSV dışa aktarıldı (${res.count} kayıt): ${res.file_path}`);
+    } catch (err) {
+      alert("CSV hatası: " + err.message);
+    }
+  });
+
   // Bootstrap
   initChart();
   refreshSavedSessions();
-  createSession("EURUSD");
+  refreshSymbolsDropdown().then(() => createSession(activeSymbol));
 })();

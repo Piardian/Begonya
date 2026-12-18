@@ -87,7 +87,9 @@ export function calibrateDecision(input: DecisionCalibrationInput): DecisionCali
     breakdownCheck('DISPLACEMENT_STRENGTH', (input.breakdown?.displacement ?? 2) >= 1, false, 'Displacement must be at least moderate.'),
     breakdownCheck('STRUCTURE_STRENGTH', (input.breakdown?.structure ?? 2) >= 1, false, 'Structure must be at least moderate.'),
     breakdownCheck('SWEEP_QUALITY', (input.breakdown?.sweep ?? 2) >= 1, false, 'Sweep/model confirmation must be present.'),
-    breakdownCheck('POI_QUALITY', (input.breakdown?.poiQuality ?? 1) >= 0, false, 'POI quality must be confirmed.'),
+    // A 2nd-touch POI receives a -1 penalty in GradeCalculator (`poiQuality === -1`) and is explicitly
+    // permitted by `poiRetestCheck` (`poiTestCount < 3`) when remaining confluence still achieves Grade A (>= 6).
+    breakdownCheck('POI_QUALITY', (input.breakdown?.poiQuality ?? 1) >= -1 && input.poiTestCount < 3, false, 'POI quality must be confirmed.'),
   ]);
   const status = resolveCalibrationStatus(checks, input.admissionProfile);
 

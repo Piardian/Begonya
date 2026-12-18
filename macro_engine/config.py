@@ -69,6 +69,11 @@ MARKET_SYMBOLS = {
     "DAIRY_GDT": "DC=F",
     "NZ02Y": "NZD2Y=X",
     "FED_FUNDS_FUTURES": "ZQ=F",
+    "MOVE": "^MOVE",
+    "USDCNH": "CNY=X",
+    "JP02Y": "JP02Y=X",
+    "JP10Y": "JP10Y=X",
+    "CH_SARON": "CHF_SARON",
 }
 
 OPTIONAL_POLICY_SYMBOLS = {

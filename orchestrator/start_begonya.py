@@ -23,6 +23,8 @@ MACRO_DIR = BASE_DIR / "macro_engine"
 SMC_DIR = BASE_DIR / "smc_engine"
 CLT_DIR = BASE_DIR.parent / "swing-bos-core"
 CONVEXITY_DIR = BASE_DIR.parent / "begonya_convexity_engine"
+LOGS_DIR = BASE_DIR / "logs"
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
 LOCK_FILE = BASE_DIR / "orchestrator" / "begonya_orchestrator.lock"
 
 def is_pid_running(pid: int, expected_image: str = "python") -> bool:
@@ -135,8 +137,9 @@ def run_macro_sync():
 
 def spawn_macro_daemon():
     print("[Begonya Orchestrator] 📡 Makro Daemon başlatılıyor...")
+    log_file = open(LOGS_DIR / "macro_daemon.log", "a", encoding="utf-8")
     daemon_cmd = [sys.executable, str(MACRO_DIR / "daemon" / "macro_scheduler.py")]
-    return subprocess.Popen(daemon_cmd, cwd=str(MACRO_DIR))
+    return subprocess.Popen(daemon_cmd, cwd=str(MACRO_DIR), stdout=log_file, stderr=subprocess.STDOUT)
 
 def spawn_smc_engine():
     print("[Begonya Orchestrator] 🎯 Begonya SMC Engine başlatılıyor (Port 3010)...")
@@ -145,7 +148,8 @@ def spawn_smc_engine():
     env = os.environ.copy()
     env.setdefault("PORT", "3010")
     cmd = ["node", node_script]
-    return subprocess.Popen(cmd, cwd=str(SMC_DIR), env=env)
+    log_file = open(LOGS_DIR / "smc_engine.log", "a", encoding="utf-8")
+    return subprocess.Popen(cmd, cwd=str(SMC_DIR), env=env, stdout=log_file, stderr=subprocess.STDOUT)
 
 def spawn_clt_engine():
     if not (CLT_DIR / "dist" / "server" / "index.js").exists():
@@ -157,7 +161,8 @@ def spawn_clt_engine():
     env = os.environ.copy()
     env["PORT"] = "3001"
     cmd = ["node", node_script]
-    return subprocess.Popen(cmd, cwd=str(CLT_DIR), env=env)
+    log_file = open(LOGS_DIR / "clt_engine.log", "a", encoding="utf-8")
+    return subprocess.Popen(cmd, cwd=str(CLT_DIR), env=env, stdout=log_file, stderr=subprocess.STDOUT)
 
 def spawn_convexity_engine():
     daemon_script = CONVEXITY_DIR / "execution" / "lifecycle_daemon.py"
@@ -166,7 +171,8 @@ def spawn_convexity_engine():
         return None
     print("[Begonya Orchestrator] 🤖 Matematiksel Bot (Convexity Engine - D1 Rotasyon) başlatılıyor (GÖLGE İŞLEM / SHADOW)...")
     cmd = [sys.executable, "-u", str(daemon_script), "--shadow", "--daemon", "--run-now"]
-    return subprocess.Popen(cmd, cwd=str(CONVEXITY_DIR))
+    log_file = open(LOGS_DIR / "convexity_engine.log", "a", encoding="utf-8")
+    return subprocess.Popen(cmd, cwd=str(CONVEXITY_DIR), stdout=log_file, stderr=subprocess.STDOUT)
 
 def main():
     if not acquire_orchestrator_lock():

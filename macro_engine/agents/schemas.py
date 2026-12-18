@@ -10,10 +10,10 @@ class LiquidityOutput(BaseModel):
     credit_stress: Literal["Low / Benign", "Moderate", "High / Distress"] = Field(default="Low / Benign", description="HY OAS kredi stresi")
     financial_conditions_state: Literal["Accommodative / Loose", "Neutral", "Restrictive / Tight"] = Field(default="Accommodative / Loose", description="NFCI finansal koşullar rejimi")
     fast_stress_override: bool = Field(default=False, description="T-0 piyasa stresi")
-    hyg_lqd_stress: str = Field(default="Normal / Benign", description="HYG/LQD canlı kredi durumu")
+    hyg_lqd_stress: str = Field(default="Normal / Sakin", description="ZORUNLU TÜRKÇE: HYG/LQD canlı kredi durumu açıklaması (Türkçe yazılmalıdır)")
     confidence: float = Field(ge=0.0, le=1.0)
-    key_driver: str = Field(description="En belirleyici likidite faktörü")
-    summary: str = Field(description="Likidite koşullarının teknik özeti")
+    key_driver: str = Field(description="ZORUNLU TÜRKÇE: En belirleyici likidite faktörü (Tamamen akıcı Türkçe yazılmalıdır, İngilizce cümle yasaktır)")
+    summary: str = Field(description="ZORUNLU TÜRKÇE: Likidite koşullarının kurumsal Türkçe özeti (Tamamen Türkçe yazılmalıdır)")
 
 
 class GrowthOutput(BaseModel):
@@ -25,8 +25,8 @@ class GrowthOutput(BaseModel):
     transatlantic_spread_bps: float = Field(default=238.0)
     eurusd_terms_of_trade_penalty: bool = Field(default=False)
     confidence: float = Field(ge=0.0, le=1.0)
-    us_vs_global_divergence: str = Field(default="")
-    summary: str
+    us_vs_global_divergence: str = Field(default="", description="ZORUNLU TÜRKÇE: ABD ve küresel ekonomi arasındaki ayrışmanın Türkçe analizi")
+    summary: str = Field(description="ZORUNLU TÜRKÇE: Büyüme, enflasyon ve emtia görünümünün kurumsal Türkçe özeti")
 
 
 class AssetBiases(BaseModel):
@@ -48,7 +48,9 @@ class ExecutionGates(BaseModel):
 
 class MacroStrategistOutput(BaseModel):
     """Ajan 3: Baş Makro Stratejist sentezi. Execution gates are advisory, not authoritative."""
-    primary_regime: str
+    primary_regime: str = Field(
+        description="ZORUNLU TÜRKÇE: Birincil makro piyasa rejimi teşhisi (Örn: 'Geç Döngü Aşırı Isınma ve Küresel Ayrışma', tamamen Türkçe yazılmalıdır)"
+    )
     asset_biases: AssetBiases
     volatility_risk_score: float = Field(ge=0.0, le=1.0)
     capital_preservation_mode: bool = False
@@ -58,8 +60,19 @@ class MacroStrategistOutput(BaseModel):
     execution_bias_gates: ExecutionGates = Field(
         description="LLM advisory output only; deterministic_metrics_only gate layer overrides this field."
     )
-    macro_rationale: str
-    horizon_today: str = ""
-    horizon_this_week: str = ""
-    horizon_this_month: str = ""
+    macro_rationale: str = Field(
+        description="ZORUNLU TÜRKÇE: Kurumsal yatırım komitesi düzeyinde detaylı makroekonomik sentez ve gerekçe raporu. KESİNLİKLE %100 AKICI TÜRKÇE yazılmalıdır; İngilizce cümle kullanmak yasaktır."
+    )
+    horizon_today: str = Field(
+        default="",
+        description="ZORUNLU TÜRKÇE: Bugün için makro odak ve izlenecek teyitler (Tamamen Türkçe, kesin fiyat seviyesi vermeden)."
+    )
+    horizon_this_week: str = Field(
+        default="",
+        description="ZORUNLU TÜRKÇE: Bu hafta için faiz, likidite ve makro takvim görünümü (Tamamen Türkçe, kesin fiyat seviyesi vermeden)."
+    )
+    horizon_this_month: str = Field(
+        default="",
+        description="ZORUNLU TÜRKÇE: Bu ay için ana makro rejim ve senaryo rotası (Tamamen Türkçe, kesin fiyat seviyesi vermeden)."
+    )
     timestamp: Optional[str] = None

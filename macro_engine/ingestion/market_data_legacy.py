@@ -23,6 +23,9 @@ class MarketDataIngestion:
         results = {}
         logger.info("📡 Piyasa verileri çekiliyor (MT5 Doğrudan Broker Feed + yfinance Yedekli)...")
 
+        jgb_bundle: Optional[Dict[str, Dict[str, Any]]] = None
+        snb_bundle: Optional[Dict[str, Any]] = None
+
         for name, ticker in self.symbols.items():
             # 1. Öncelik: Yerel MT5 Broker Feed
             mt5_data = self.mt5_feed.fetch_symbol_bars(name, n_bars=60)
@@ -30,8 +33,30 @@ class MarketDataIngestion:
                 results[name] = mt5_data
                 continue
 
-            # 2. Öncelik: Resmi Merkez Bankası API'leri (Sovereign 2Y Yields)
-            if name == "CA02Y":
+            # 2. Öncelik: Resmi Merkez Bankası & Maliye Bakanlığı API'leri (Sovereign Yields)
+            if name in ("JP02Y", "JP10Y"):
+                try:
+                    if jgb_bundle is None:
+                        from ingestion.boj_snb_data import JapanMOFAndBOJIngestion
+                        jgb_bundle = JapanMOFAndBOJIngestion().fetch_jgb_yields()
+                    if jgb_bundle and name in jgb_bundle:
+                        results[name] = jgb_bundle[name]
+                        continue
+                except Exception as jgb_err:
+                    logger.warning("%s Japonya MOF JGB verisi çekilemedi: %s", name, jgb_err)
+                continue
+            elif name == "CH_SARON":
+                try:
+                    if snb_bundle is None:
+                        from ingestion.boj_snb_data import SwissSNBIngestion
+                        snb_bundle = SwissSNBIngestion().fetch_snb_rates()
+                    if snb_bundle and "CH_SARON" in snb_bundle:
+                        results[name] = snb_bundle["CH_SARON"]
+                        continue
+                except Exception as snb_err:
+                    logger.warning("CH_SARON İsviçre SNB verisi çekilemedi: %s", snb_err)
+                continue
+            elif name == "CA02Y":
                 try:
                     from ingestion.bank_of_canada import BankOfCanadaDataIngestion
                     results[name] = BankOfCanadaDataIngestion().fetch_2y_yield()
@@ -157,7 +182,57 @@ class MarketDataIngestion:
                 logger.warning(f"{name} ({ticker}) verisi çekilemedi: {e}. Yedek değer kullanılıyor.")
                 results[name] = self._get_fallback_price(name)
 
+        # Çok Vadeli Fed Funds Vadeli Eğrisi (CME ZQ Kontratları - Gelecek 12 Ay Fiyatlaması)
+        try:
+            curve_rows = self._fetch_fed_funds_futures_curve()
+            if curve_rows:
+                results["FED_FUNDS_FUTURES_CURVE"] = curve_rows
+        except Exception as curve_err:
+            logger.info("Çok vadeli Fed Funds eğrisi alınamadı: %s", curve_err)
+
         return results
+
+    @staticmethod
+    def _fetch_fed_funds_futures_curve() -> list[Dict[str, Any]]:
+        """CME 30-Day Fed Funds vadeli kontrat eğrisini (önümüzdeki 4 çeyreklik kontrat) çeker."""
+        import datetime as dt
+
+        month_codes = {3: "H", 6: "M", 9: "U", 12: "Z"}
+        today = dt.date.today()
+        targets: list[tuple[str, str]] = []
+        y, m = today.year, today.month
+        for _ in range(15):
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+            if m in month_codes:
+                code = month_codes[m]
+                yy = str(y)[-2:]
+                contract_label = f"{y}-{m:02d}"
+                yf_sym = f"ZQ{code}{yy}.CBT"
+                targets.append((contract_label, yf_sym))
+            if len(targets) >= 4:
+                break
+
+        rows: list[Dict[str, Any]] = []
+        for label, sym in targets:
+            try:
+                hist = yf.Ticker(sym).history(period="10d", interval="1d")
+                if not hist.empty and float(hist["Close"].iloc[-1]) > 80.0:
+                    price = round(float(hist["Close"].iloc[-1]), 4)
+                    prev_p = round(float(hist["Close"].iloc[-2]), 4) if len(hist) >= 2 else price
+                    rows.append(
+                        {
+                            "contract": label,
+                            "ticker": sym,
+                            "price": price,
+                            "prev_price": prev_p,
+                        }
+                    )
+            except Exception:
+                continue
+        return rows
 
     def _get_fallback_price(self, name: str) -> Dict[str, Any]:
         """Piyasa kapalıyken veya veri çekilemediğinde güvenli referans değerler."""

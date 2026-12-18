@@ -3,13 +3,14 @@ import * as path from 'path';
 import { atomicWriteFileSync } from './atomicFile';
 import { LtfExecutionStateMachine, LtfExecutionPhase } from '../src/executionStateMachine1m';
 import { Candle } from '../src/types';
-import { getPipSize, getEstimatedSpreadPips, formatPrice, isRolloverSpreadWindow } from '../src/assetMetrics';
+import { getPipSize, getEstimatedSpreadPips, formatPrice, isRolloverSpreadWindow, detectAssetClass } from '../src/assetMetrics';
 import type { NotificationCandidate } from './pipeline';
 import type { Symbol } from './universe';
 import { fetchCandles } from './twelveDataClient';
 import { NewsGuard } from './newsGuard';
 import { MacroGateAdapter } from './macroGateAdapter';
 import { sendTelegramMessage } from './telegramSender';
+import { UserShadowPortfolioTracker } from './userShadowPortfolioTracker';
 
 /**
  * M1 Confirmation Watcher (Begonya v2 - Otomatik 1M Teyit Bildirimi)
@@ -120,12 +121,13 @@ function parseHourWindow(raw: string | undefined, fallback: string): readonly [n
 
 export function loadM1WatcherConfig(): M1WatcherConfig {
   return {
-    maxActiveWatches: Math.max(1, Math.floor(envNumber('M1_WATCH_MAX', 8))),
+    maxActiveWatches: Math.max(1, Math.floor(envNumber('M1_WATCH_MAX', 12))),
     ttlHours: Math.max(1, envNumber('M1_WATCH_TTL_HOURS', 72)),
     minNetRR: Math.max(1, envNumber('M1_MIN_NET_RR', 2.0)),
     htfConflictRiskMultiplier: Math.min(1, Math.max(0.1, envNumber('M1_HTF_CONFLICT_RISK_MULTIPLIER', 0.5))),
-    // Shadow ledger: confirmed entries between 21:00-06:00 TSI had ~0 expectancy.
-    blockedHoursTsi: parseHourWindow(process.env.M1_ENTRY_BLOCKED_HOURS_TSI, '21-6'),
+    // Block only the true NY-close / rollover low-liquidity twilight window (23:00-02:00 TSI) by default,
+    // preserving late-NY continuation and Tokyo institutional open for JPY/AUD/NZD pairs.
+    blockedHoursTsi: parseHourWindow(process.env.M1_ENTRY_BLOCKED_HOURS_TSI, '23-2'),
     maxSameCurrencyExposure: Math.max(1, Math.floor(envNumber('M1_MAX_SAME_CURRENCY_EXPOSURE', 2))),
     exposureWindowHours: Math.max(1, envNumber('M1_EXPOSURE_WINDOW_HOURS', 8)),
     newsAlertMinutes: Math.max(5, envNumber('M1_NEWS_ALERT_MINUTES', 30)),
@@ -170,12 +172,18 @@ export function isHourBlocked(hour: number, window: readonly [number, number] | 
 }
 
 /**
- * HTF premium/discount routing (user decision A2): if 4H or 1H premium/discount is directly
- * opposite to the trade, the setup is NOT announced at 15M. It is only reported when 1M
- * confirmation arrives and with reduced risk.
+ * HTF premium/discount routing:
+ * - Validated institutional trend-continuation setups (`allowTrendContinuationPD === true`) or
+ *   high-conviction Grade A/A+ setups (`score >= 8`) where 4H P/D is NOT opposite deliver their 15M card
+ *   immediately with defensive risk sizing (`0.5x–0.75x`) and follow up on 1M (`FOLLOW_UP`).
+ * - Unvalidated counter-HTF-P/D setups stay in `CONFIRMATION_ONLY` mode (announced only on 1M confirmation).
  */
-export function classifyHtfPdRouting(candidate: Pick<NotificationCandidate, 'tradeDirection' | 'pd4H' | 'pd1H'>): {
+export function classifyHtfPdRouting(
+  candidate: Pick<NotificationCandidate, 'tradeDirection' | 'pd4H' | 'pd1H'> &
+    Partial<Pick<NotificationCandidate, 'allowTrendContinuationPD' | 'gradeResult'>>
+): {
   requiresM1Confirmation: boolean;
+  riskMultiplier: number;
   reason: string;
 } {
   const long = candidate.tradeDirection === 'long';
@@ -183,11 +191,37 @@ export function classifyHtfPdRouting(candidate: Pick<NotificationCandidate, 'tra
   const conflicts: string[] = [];
   if (candidate.pd4H === opposite) conflicts.push(`4H ${opposite}`);
   if (candidate.pd1H === opposite) conflicts.push(`1H ${opposite}`);
+
+  if (conflicts.length === 0) {
+    return {
+      requiresM1Confirmation: false,
+      riskMultiplier: 1,
+      reason: 'HTF P/D uyumlu',
+    };
+  }
+
+  if (candidate.allowTrendContinuationPD === true) {
+    const mult = candidate.pd4H === opposite ? 0.5 : 0.75;
+    return {
+      requiresM1Confirmation: false,
+      riskMultiplier: mult,
+      reason: `Trend devamı onaylı HTF P/D (${conflicts.join(' + ')}) - savunmacı risk (x${mult}) ve 1M teyit takibi`,
+    };
+  }
+
+  const score = candidate.gradeResult?.totalScore ?? 0;
+  if (candidate.pd4H !== opposite && score >= 8) {
+    return {
+      requiresM1Confirmation: false,
+      riskMultiplier: 0.75,
+      reason: `Yüksek skorlu kurulum (${conflicts.join(' + ')}, 4H engel yok) - savunmacı risk (x0.75) ve 1M teyit takibi`,
+    };
+  }
+
   return {
-    requiresM1Confirmation: conflicts.length > 0,
-    reason: conflicts.length > 0
-      ? `HTF P/D ters (${conflicts.join(' + ')}) - sadece 1M teyidiyle, azaltılmış riskle`
-      : 'HTF P/D uyumlu',
+    requiresM1Confirmation: true,
+    riskMultiplier: 0.5,
+    reason: `HTF P/D ters (${conflicts.join(' + ')}) - sadece 1M teyidiyle, azaltılmış riskle`,
   };
 }
 
@@ -213,6 +247,7 @@ export class M1ConfirmationWatcher {
   private records: M1WatchRecord[] = [];
   private ticking = false;
   private timer: NodeJS.Timeout | null = null;
+  private readonly shadowLastFetchBySymbol = new Map<string, number>();
 
   constructor(private readonly deps: M1WatcherDependencies, private readonly config: M1WatcherConfig = loadM1WatcherConfig()) {
     this.load();
@@ -223,7 +258,10 @@ export class M1ConfirmationWatcher {
       const dataDir = path.join(process.cwd(), 'data');
       const evidenceDir = path.join(process.cwd(), 'evidence');
       M1ConfirmationWatcher.instance = new M1ConfirmationWatcher({
-        fetch1m: async (symbol, outputSize) => fetchCandles(symbol as Symbol, '1m', outputSize) as unknown as Candle[],
+        fetch1m: async (symbol, outputSize) => fetchCandles(symbol as Symbol, '1m', outputSize, {
+          priorityBoost: 4,
+          maxQueueAgeMs: 120_000,
+        }) as unknown as Candle[],
         send: (text, signalId) => sendTelegramMessage(text, { signalId, retryCount: 0 }),
         now: () => Date.now(),
         macroAllowed: (symbol, direction, score) => {
@@ -281,7 +319,10 @@ export class M1ConfirmationWatcher {
   }
 
   /** Registers a 15M candidate for 1M confirmation monitoring. Returns false when not registered. */
-  public register(candidate: NotificationCandidate, options: { mode: M1WatchMode; reason?: string }): boolean {
+  public register(
+    candidate: NotificationCandidate,
+    options: { mode: M1WatchMode; reason?: string; riskMultiplier?: number }
+  ): boolean {
     const id = candidate.dedupeKey ?? candidate.uniqueKey;
     if (this.records.some(r => r.id === id)) return false;
     if (this.records.filter(r => r.status === 'WATCHING').length >= this.config.maxActiveWatches) {
@@ -294,7 +335,10 @@ export class M1ConfirmationWatcher {
     const plan = candidate.expectancyPlan;
     const target = plan?.tp2?.price;
     const now = this.deps.now();
-    const riskMultiplier = options.mode === 'CONFIRMATION_ONLY' ? this.config.htfConflictRiskMultiplier : 1;
+    const defaultMultiplier = options.mode === 'CONFIRMATION_ONLY' ? this.config.htfConflictRiskMultiplier : 1;
+    const riskMultiplier = options.riskMultiplier !== undefined && Number.isFinite(options.riskMultiplier)
+      ? Math.min(1, Math.max(0.1, options.riskMultiplier))
+      : defaultMultiplier;
     this.records.push({
       id,
       symbol: candidate.symbol,
@@ -337,6 +381,7 @@ export class M1ConfirmationWatcher {
           console.warn(`[M1Watcher] ${record.id} processing failed:`, err);
         }
       }
+      await this.feedShadowActiveSymbols(now);
       await this.runNewsShield(now);
       this.prune(now);
       this.persist();
@@ -372,7 +417,13 @@ export class M1ConfirmationWatcher {
     const closed = fetched
       .filter(c => c.timestamp > lastTs && c.timestamp + ONE_MINUTE <= now && c.timestamp >= record.registeredAt - ONE_MINUTE)
       .sort((a, b) => a.timestamp - b.timestamp);
+    this.shadowLastFetchBySymbol.set(record.symbol, now);
     if (closed.length === 0) return;
+    try {
+      UserShadowPortfolioTracker.getInstance().on1mCandles(record.symbol, closed, { nowMs: now });
+    } catch (err) {
+      console.warn(`[UserShadowPortfolioTracker] on1mCandles failed for ${record.symbol}:`, err);
+    }
     record.lastPrice = closed[closed.length - 1].close;
 
     const previousPhase = record.phase;
@@ -421,7 +472,7 @@ export class M1ConfirmationWatcher {
       zoneHigh: record.zoneHigh,
       invalidationLevel: record.invalidationLevel,
       pipSize: getPipSize(record.symbol),
-      maxMonitoringBars: 90,
+      maxMonitoringBars: 240,
       // Item 4 (partial/BE management) is intentionally NOT automated: BE is disabled.
       breakEvenAtR: Number.MAX_SAFE_INTEGER,
       stopBufferPips: stopBufferPips(record.symbol),
@@ -484,9 +535,10 @@ export class M1ConfirmationWatcher {
       && (news.upcoming.impact === 'HIGH' || news.upcoming.impact === 'CRITICAL')) {
       return `${news.upcoming.minutes} dk sonra yüksek etkili haber (${news.upcoming.name})`;
     }
-    if (isRolloverSpreadWindow(now)) return 'rollover spread penceresi (23:50-01:15 TSİ)';
+    const is24x7Crypto = detectAssetClass(record.symbol) === 'CRYPTO';
+    if (!is24x7Crypto && isRolloverSpreadWindow(now)) return 'rollover spread penceresi (23:50-01:15 TSİ)';
     const hour = istanbulHour(now);
-    if (isHourBlocked(hour, this.config.blockedHoursTsi)) {
+    if (!is24x7Crypto && isHourBlocked(hour, this.config.blockedHoursTsi)) {
       return `zayıf seans saati (${this.config.blockedHoursTsi?.join('-')} TSİ arası giriş yok)`;
     }
     const exposureBlock = this.exposureBlockReason(record, now);
@@ -510,6 +562,28 @@ export class M1ConfirmationWatcher {
   }
 
   /** Open-position / pending-setup news shield (item 7). */
+  private async feedShadowActiveSymbols(now: number): Promise<void> {
+    try {
+      const tracker = UserShadowPortfolioTracker.getInstance();
+      const neededSymbols = tracker.getSymbolsNeeding1mFeed();
+      for (const symbol of neededSymbols) {
+        const lastFetched = this.shadowLastFetchBySymbol.get(symbol) ?? 0;
+        if (now - lastFetched < ONE_MINUTE - 5_000) continue;
+
+        this.shadowLastFetchBySymbol.set(symbol, now);
+        const fetched = await this.deps.fetch1m(symbol, 15);
+        const closed = fetched
+          .filter(c => c.timestamp + ONE_MINUTE <= now)
+          .sort((a, b) => a.timestamp - b.timestamp);
+        if (closed.length > 0) {
+          tracker.on1mCandles(symbol, closed, { nowMs: now });
+        }
+      }
+    } catch (err) {
+      console.warn('[UserShadowPortfolioTracker] Extra 1M feed failed:', err);
+    }
+  }
+
   private async runNewsShield(now: number): Promise<void> {
     for (const record of this.records) {
       const relevant = record.status === 'ENTRY_SENT' || (record.status === 'WATCHING' && record.mode === 'FOLLOW_UP');
@@ -563,7 +637,7 @@ export class M1ConfirmationWatcher {
       `Net R:R         : 1:${entry.netRR.toFixed(2)} (tahmini spread dahil)`,
       `Önerilen Risk   : %${entry.riskPct.toFixed(2)}${record.riskMultiplier < 1 ? ` (x${record.riskMultiplier} azaltılmış)` : ''}`,
     ];
-    if (record.mode === 'CONFIRMATION_ONLY') {
+    if (record.reason) {
       lines.push('', `⚠️ Not: ${record.reason}`);
     }
     lines.push(

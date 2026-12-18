@@ -198,4 +198,21 @@ describe('LtfExecutionStateMachine (Model B: 1M State Machine)', () => {
     expect(sm.getSnapshot().outcome).toBe('TP');
     expect(sm.getSnapshot().rrAchieved).toBe(3.0);
   });
+
+  it('arms LIMIT_ARMED on direct V-reversal 1M CHoCH + Displacement off the 15M POI without separate sweep wick', () => {
+    const sm = new LtfExecutionStateMachine(baseContext);
+
+    // Bar 0: Tap into 15M POI [1.1000 - 1.1020] forming mitigation low at 1.1005 and approach high at 1.1018
+    sm.processCandle({ timestamp: 1000, open: 1.1017, high: 1.1018, low: 1.1005, close: 1.1008 });
+    expect(sm.getPhase()).toBe('POI_PENETRATED');
+
+    // Bar 1: Inside consolidation bar (does not make a lower sweep wick below 1.1005)
+    sm.processCandle({ timestamp: 2000, open: 1.1008, high: 1.1013, low: 1.1007, close: 1.1011 });
+    expect(sm.getPhase()).toBe('POI_PENETRATED');
+
+    // Bar 2: Bullish 1M CHoCH + Displacement breaking 1.1018 cleanly with >50% body
+    sm.processCandle({ timestamp: 3000, open: 1.1011, high: 1.1026, low: 1.1010, close: 1.1024 });
+    expect(sm.getPhase()).toBe('LIMIT_ARMED');
+    expect(sm.getSnapshot().order?.stopLoss).toBeLessThan(1.1005);
+  });
 });

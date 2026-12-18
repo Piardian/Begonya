@@ -87,6 +87,11 @@ class FredDataIngestion:
         "EA_HICP_YOY": "pc1",
     }
 
+    OPTIONAL_FRED_SERIES = {
+        # 5-Year, 5-Year Forward Inflation Expectation Rate (daily).
+        "T5YIFR": "T5YIFR",
+    }
+
     FRED_SERIES = {**BASE_FRED_SERIES, **ECONOMIC_FRED_SERIES}
 
     def __init__(self, api_key: str = FRED_API_KEY, timeout: int = 8):
@@ -200,11 +205,14 @@ class FredDataIngestion:
             raise DataUnavailableError(f"No observation on or before {as_of.isoformat()} for {series_id}")
         current_date, current = current_candidates[-1]
 
-        prior = [row for row in rows_sorted if row[0] <= target]
+        if series_id in slower_series:
+            prior = [row for row in rows_sorted if row[0] < current_date]
+        else:
+            prior = [row for row in rows_sorted if row[0] <= target]
         if not prior:
             raise DataUnavailableError(
-                f"No usable 4-week historical observation for {series_id} "
-                f"before {target.isoformat()}"
+                f"No usable historical observation for {series_id} "
+                f"before {current_date.isoformat() if series_id in slower_series else target.isoformat()}"
             )
         prior_date, prior_value = prior[-1]
         if series_id == "ICSA":
@@ -349,6 +357,20 @@ class FredDataIngestion:
             results[f"{logical_name}_4W_AGO"] = prior
             observation_dates[logical_name] = current_date.isoformat()
             prior_dates[logical_name] = prior_date.isoformat()
+
+        for logical_name, series_id in self.OPTIONAL_FRED_SERIES.items():
+            try:
+                current, prior, current_date, prior_date = self._current_and_4w(
+                    series_id, as_of
+                )
+                results[logical_name] = current
+                results[f"{logical_name}_4W_AGO"] = prior
+                observation_dates[logical_name] = current_date.isoformat()
+                prior_dates[logical_name] = prior_date.isoformat()
+            except Exception as opt_exc:
+                logger.info("[FRED] Optional series %s unavailable (%s); continuing.", logical_name, opt_exc)
+                results[logical_name] = None
+                results[f"{logical_name}_4W_AGO"] = None
 
         for logical_name, series_id in self.ECONOMIC_FRED_SERIES.items():
             if logical_name == "PAYEMS":

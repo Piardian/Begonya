@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from manual_replay.session.session_store import SessionStore, ReplaySession
+from manual_replay.strategies.registry import get_active_strategy_id, list_strategies
 
 logger = logging.getLogger("Begonya.ManualReplay.Server")
 
@@ -27,8 +28,22 @@ session_store = SessionStore()
 
 # --- Pydantic Request Models ---
 class CreateSessionRequest(BaseModel):
-    symbol: str = "EURUSD"
+    symbol: str = "NAS100"
     initial_balance: float = Field(default=10000.0, gt=0, le=1_000_000_000)
+    strategy_id: Optional[str] = None
+
+
+class Model1DecisionRequest(BaseModel):
+    blind_id: str = ""
+    direction: str = "BUY"
+    htf_poi: str = ""
+    decision: str = "PAS"  # GIRILDI | PAS
+    pass_reason: str = ""
+    score_5: int = Field(default=0, ge=0, le=5)
+    stop_pts: float = Field(default=12.0, ge=12.0)
+    raw_r: Optional[float] = None
+    notes: str = ""
+    entry_price: Optional[float] = None
 
 
 class LoadSessionRequest(BaseModel):
@@ -62,20 +77,37 @@ class AmendOrderRequest(BaseModel):
     take_profit: float = Field(gt=0)
 
 # --- Endpoints ---
+@app.get("/api/strategies")
+def get_strategies():
+    return {
+        "active_strategy_id": get_active_strategy_id(),
+        "strategies": list_strategies(),
+    }
+
+
 @app.get("/api/symbols")
 def get_supported_symbols():
-    return {
-        "symbols": [
-            {"symbol": "EURUSD", "name": "Euro / US Dollar", "tier": "PRIMARY_FULL_1Y_M1"},
-            {"symbol": "GBPUSD", "name": "British Pound / US Dollar", "tier": "PRIMARY_FULL_1Y_M1"},
-            {"symbol": "XAUUSD", "name": "Gold / US Dollar", "tier": "PRIMARY_FULL_1Y_M1"},
-            {"symbol": "BTCUSD", "name": "Bitcoin / US Dollar", "tier": "CRYPTO_M1_30D"},
-            {"symbol": "ETHUSD", "name": "Ethereum / US Dollar", "tier": "CRYPTO_M1_2MO"},
-            {"symbol": "SOLUSD", "name": "Solana / US Dollar", "tier": "CRYPTO_M1_2MO"},
-            {"symbol": "USDJPY", "name": "US Dollar / Japanese Yen", "tier": "FX_M1_3MO"},
-            {"symbol": "USDCAD", "name": "US Dollar / Canadian Dollar", "tier": "FX_M1_3MO"},
-        ]
-    }
+    symbols = [
+        {"symbol": "NAS100", "name": "Nasdaq 100 (NAS100_NY_MODEL1)", "tier": "MODEL1_ACTIVE"},
+        {"symbol": "MNQ", "name": "Micro E-mini Nasdaq 100", "tier": "MODEL1_ACTIVE"},
+    ]
+    # Dynamically expose any prepared blind packs (BLIND_NAS100_001 .. BLIND_NAS100_100)
+    blind_dir = Path(__file__).resolve().parents[1] / "blind_packs"
+    if blind_dir.is_dir():
+        for p in sorted(blind_dir.glob("BLIND_NAS100_*_1m.json")):
+            sym = p.name.replace("_1m.json", "")
+            symbols.append({"symbol": sym, "name": f"{sym} (Blind Replay Pack)", "tier": "MODEL1_BLIND"})
+    symbols.extend([
+        {"symbol": "EURUSD", "name": "Euro / US Dollar (Legacy)", "tier": "PRIMARY_FULL_1Y_M1"},
+        {"symbol": "GBPUSD", "name": "British Pound / US Dollar (Legacy)", "tier": "PRIMARY_FULL_1Y_M1"},
+        {"symbol": "XAUUSD", "name": "Gold / US Dollar (Legacy)", "tier": "PRIMARY_FULL_1Y_M1"},
+        {"symbol": "BTCUSD", "name": "Bitcoin / US Dollar (Legacy)", "tier": "CRYPTO_M1_30D"},
+        {"symbol": "ETHUSD", "name": "Ethereum / US Dollar (Legacy)", "tier": "CRYPTO_M1_2MO"},
+        {"symbol": "SOLUSD", "name": "Solana / US Dollar (Legacy)", "tier": "CRYPTO_M1_2MO"},
+        {"symbol": "USDJPY", "name": "US Dollar / Japanese Yen (Legacy)", "tier": "FX_M1_3MO"},
+        {"symbol": "USDCAD", "name": "US Dollar / Canadian Dollar (Legacy)", "tier": "FX_M1_3MO"},
+    ])
+    return {"symbols": symbols}
 
 
 @app.post("/api/session/create")
@@ -234,6 +266,38 @@ def close_position(session_id: str):
         return session.close_open_position()
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/session/{session_id}/model1/log")
+def log_model1_decision(session_id: str, req: Model1DecisionRequest):
+    session = session_store.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    try:
+        row = session.log_model1_decision(
+            blind_id=req.blind_id,
+            direction=req.direction,
+            htf_poi=req.htf_poi,
+            decision=req.decision,
+            pass_reason=req.pass_reason,
+            score_5=req.score_5,
+            stop_pts=req.stop_pts,
+            raw_r=req.raw_r,
+            notes=req.notes,
+            entry_price=req.entry_price,
+        )
+        return {"logged": row, "snapshot": session.get_snapshot()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/session/{session_id}/model1/export-csv")
+def export_model1_csv(session_id: str):
+    session = session_store.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    out_path = session.export_model1_decisions_csv()
+    return {"status": "SUCCESS", "file_path": str(out_path), "count": len(session.model1_decisions)}
 
 
 @app.post("/api/session/{session_id}/save")

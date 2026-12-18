@@ -66,7 +66,7 @@ interface KeyWindowState {
 }
 
 const MAX_QUEUE_AGE_MS: Readonly<Record<Timeframe, number>> = Object.freeze({
-  '1m': 50_000, '15m': 14 * 60_000, '1h': 55 * 60_000, '4h': 230 * 60_000,
+  '1m': 120_000, '15m': 14 * 60_000, '1h': 55 * 60_000, '4h': 230 * 60_000,
 });
 
 const TIMEFRAME_PRIORITY: Readonly<Record<Timeframe, number>> = Object.freeze({
@@ -306,8 +306,9 @@ export class DeterministicProviderQueue {
 
   private sortWaitingJobs(): void {
     const now = this.now();
-    // Aging lets H1/H4 catch up; FIFO removes permanent preference for the first symbols.
+    // Aging lets H1/H4 catch up; priorityBoost lets active M1 POI watches cut ahead of bulk scans.
     const priority = (job: QueueJob) => TIMEFRAME_PRIORITY[job.request.timeframe]
+      - nonNegativeInteger(job.request.priorityBoost, 0)
       - Math.floor((now - job.enqueuedAtMs) / this.priorityAgingMs);
     this.waiting.sort((left, right) =>
       priority(left) - priority(right) ||

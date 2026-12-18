@@ -93,11 +93,11 @@ class MacroEvidenceHardeningTests(unittest.TestCase):
             "processed_metrics": {},
         }
         msg = format_morning_briefing(pipeline)
-        self.assertIn("Gate Kaynağı: <b>deterministic_metrics_only</b>", msg)
+        self.assertIn("Kapı Kaynağı: <b>Deterministik Makro Metrik Motoru</b>", msg)
         btc_pos = msg.find("Bitcoin (BTCUSD)")
         btc_block = msg[btc_pos:btc_pos + 700]
-        self.assertIn("DEFENSIVE_HOLD", btc_block)
-        self.assertNotIn("SADECE ALIM (LONG_ONLY)", btc_block)
+        self.assertIn("BEKLE / İŞLEM AÇMA (Savunma Modu)", btc_block)
+        self.assertNotIn("SADECE ALIM", btc_block)
 
 
     def test_one_point_currency_edge_remains_neutral(self):

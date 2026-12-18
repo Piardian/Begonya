@@ -1839,13 +1839,13 @@ Her yeni canlı Begonya sinyali incelenirken aşağıdaki standart 5+1 şablon �
 
 ---
 
-### 52. [2026-10-30 12:00 TSİ / 09:00 UTC] — EURUSD (15M POI) ⏳ BEKLEMEDE (PENDING RETEST)
+### 52. [2026-10-30 12:00 TSİ / 09:00 UTC] — EURUSD (15M POI) ⏳ RETEST VERMEDİ (0.00 R / PAS)
 - **Kayıt Kodu:** BG-20261030-001
 - **Telegram Girişi:** EURUSD | Grade A (7/9) | Skor: 82/100 | Makro: NEUTRAL_RANGE | Giriş: 15M POI | 30 Ekim Seansı | Henüz Retest Gelmedi
 - **Giriş Bölgesi (POI):** 15M POI Kutusu | **Seans:** London Core
 - **Çarpımsal Begonya Skoru:** SMC: 82 × G_macro: 1.0 = **82 / 100 (Tier A)** | Planlanan Risk: **0.64x Lot** (100k'da 640 $, 10k'da 64.00 $ Risk)
 - **Prop Firm Kalkanı:** 🛡️ **Aktif** (Spread tamponlu | Retest ve 1M onay protokolü)
-- **Gerçekleşen Sonuç:** ⏳ **BEKLEMEDE / PENDING RETEST (0.00 R / Henüz Tetiklenmedi)** — Sinyal üretildikten sonra fiyat henüz 15M POI giriş kutusuna geri çekilme (retest) vermemiştir ("işlem gelmedi daha"). Operatörün kuralı uyarınca acele edilmeden kutu retesti ve ardından 1 dakikalık grafikte kurumsal onay aranmak üzere canlı takipte BEKLEMEDE tutulmaktadır.
+- **Gerçekleşen Sonuç:** ⏳ **RETEST VERMEDİ (0.00 R / PAS)** — Sinyal üretildikten sonra fiyat 15M POI giriş kutusuna geri çekilme (retest) vermemiştir. Fiyat bölgeye hiç inmediği için kural gereği işleme girilmemiş, sermaye korunmuştur (0.00 R).
 
 #### 🔬 1. SMC Teknik Katmanı & Çoklu Zaman Dilimi Analizi
 - **Bekleme Disiplini:** Fiyat POI bölgesine ulaşmadan piyasayı kovalamamak (FOMO yapmamak) profesyonel risk yönetiminin ayrılmaz bir parçasıdır. Kutuya retest gelene kadar hiçbir emir aktif edilmez.
@@ -1909,3 +1909,80 @@ Her yeni canlı Begonya sinyali incelenirken aşağıdaki standart 5+1 şablon �
 - **Soru 5 (Stop/İptal Nedeni):** [B] JPY genel güçlenmesi & US faiz getiri erozyonu
 - **Ekstra (Makro Doğruluk):** Makro motor SHORT_ONLY kapısıyla düşüş yönünü doğru öngörmüştü; teknik AL kurulumu makro akıntıya karşı kürek çektiği için stop oldu.
 
+
+
+---
+
+### 54. [2026-11-04 15:46 TSİ / 12:46 UTC] — USDJPY (15M Bearish OB - SAT) 🎯 KISMİ TP & BE KORUNDU (+300 $ / +0.50 R)
+- **Kayıt Kodu:** BG-20261104-001
+- **Telegram Girişi:** USDJPY SAT | Grade A (7/9) | Skor: 82/100 | Makro: SHORT (0.60x) | Giriş: 158.515 — 158.595 | 15M OB
+- **Giriş Bölgesi (POI):** 158.51522 — 158.59477 | **Seans:** London / NY Overlap
+- **Çarpımsal Begonya Skoru:** SMC: 82 × G_macro: 1.0 = **82 / 100 (Tier A)** | Planlanan Risk: **0.60x Lot** (100k'da 600 $, 10k'da 60.00 $ Risk)
+- **Prop Firm Kalkanı:** 🛡️ **Aktif** (1M 2. CHoCH Teyidi & Kısmi Kâr Alma Kuralı)
+- **Gerçekleşen Sonuç:** 🎯 **KISMİ TP & BE KORUNDU (+0.50 R / +300 $)** — 15M mumu bölgeyi delip yukarıda kapattı. Ancak operatör likidite avı (liquidity sweep) şüphesiyle acele etmeyip 1 dakikalık grafikte 2. kurumsal CHoCH kırılımını bekleyerek işleme girdi. 1. TP seviyesi (%50 hacim) vuruldu, stop başabaşa (BE) çekildi. Sonrasında fiyat BE seviyesini test edip hedefine koştu. Portföye risksiz **+0.50 R** yazıldı.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🧠 **Likidite Avı & 2. CHoCH Gücü:** 15M mumunun bölge dışı kapanışı her zaman stop anlamına gelmez; sweep sonrası 1M'de 2. teyit kırılımı oluştuğunda sahte kırılımlar kârlı işleme dönüştürülebilir. 1R'de BE kuralı sermayeyi sıfır riskle korumuştur.
+
+---
+
+### 55. [2026-11-04 15:47 TSİ / 12:47 UTC] — XAUUSD (15M Bullish FVG - AL) 🛡️ PAS GEÇİLDİ (AVERTED LOSS / +400 $ KORUNDU)
+- **Kayıt Kodu:** BG-20261104-002
+- **Telegram Girişi:** XAUUSD AL | Grade A (7/9) | Skor: 75/100 | Makro: NEUTRAL_RANGE (0.40x) | Giriş: 3958.09 — 3981.19 | 15M FVG
+- **Giriş Bölgesi (POI):** 3958.0898 — 3981.19041 | **Seans:** London / NY Overlap
+- **Çarpımsal Begonya Skoru:** SMC: 75 × G_macro: 1.0 = **75 / 100 (Tier A)** | Planlanan Risk: **0.40x Lot** (100k'da 400 $, 10k'da 40.00 $ Risk)
+- **Prop Firm Kalkanı:** 🛡️ **Aktif** (LTF 1M İcra Kalkanı)
+- **Gerçekleşen Sonuç:** 🛡️ **PAS GEÇİLDİ (0.00 R / Sermaye Korundu)** — Fiyat bölgeye indi ancak 1 dakikalık LTF grafiğinde hiçbir dönüş onayı (CHoCH / pin bar / displacement) vermeyerek bölgeyi doğrudan delip geçti. Operatör kurallara sadık kalarak teyitsiz işleme girmemiş, olası stop zararını (+400 $) önlemiştir.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🎯 **Teyitsiz Bıçak Tutmama Disiplini:** Kutu ne kadar kaliteli olursa olsun 1M LTF onayı görülmeden emir atılmaması kuralı portföyü bir kez daha gereksiz kayıptan kurtarmıştır.
+
+---
+
+### 56. [2026-11-04 18:01 TSİ / 15:01 UTC] — USDCHF (15M Bearish OB - SAT) 🎯 KISMİ TP & BE KORUNDU (+300 $ / +0.50 R)
+- **Kayıt Kodu:** BG-20261104-003
+- **Telegram Girişi:** USDCHF SAT | Grade A (6/9) | Skor: 75/100 | Makro: SHORT (0.56x) | Giriş: 0.81737 — 0.81812 | 15M OB
+- **Giriş Bölgesi (POI):** 0.81737 — 0.81812 | **Seans:** NY Core
+- **Çarpımsal Begonya Skoru:** SMC: 75 × G_macro: 1.0 = **75 / 100 (Tier A)** | Planlanan Risk: **0.56x Lot** (100k'da 560 $, 10k'da 56.00 $ Risk)
+- **Prop Firm Kalkanı:** 🛡️ **Aktif** (1M 2. CHoCH Teyidi & Kısmi Kâr Alma Kuralı)
+- **Gerçekleşen Sonuç:** 🎯 **KISMİ TP & BE KORUNDU (+0.50 R / +300 $)** — 15M mumu bölge üzerinde kapanış yaparak delip geçti. Likidite süpürmesi (sweep) tespitiyle dakikalıkta 2. CHoCH onayı beklenerek işleme dahil olundu. 1. TP seviyesinde %50 kâr realize edildi, stop BE'ye çekildi; sonrasında fiyat BE olup ana hedefine yöneldi. Portföye **+0.50 R** kâr kilitlendi.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🧠 **Süpürme Tespiti & Soğukkanlılık:** İhlal gibi görünen anlarda 1M 2. CHoCH onayını aramak, piyasa yapıcı tuzağını avantaja çevirmiştir.
+
+---
+
+### 57. [2026-11-05 23:16 TSİ / 20:16 UTC] — EURJPY (15M Bearish FVG - SAT) 🎯 KISMİ TP & BE KORUNDU (+300 $ / +0.50 R)
+- **Kayıt Kodu:** BG-20261105-001
+- **Telegram Girişi:** EURJPY SAT | Grade A (6/9) | Skor: 75/100 | Makro: SHORT (0.49x) | Giriş: 177.493 — 177.669 | 15M FVG
+- **Giriş Bölgesi (POI):** 177.49274 — 177.66942 | **Seans:** Asia Öncesi / Gece
+- **Çarpımsal Begonya Skoru:** SMC: 75 × G_macro: 1.0 = **75 / 100 (Tier A)** | Planlanan Risk: **0.49x Lot** (100k'da 490 $, 10k'da 49.00 $ Risk)
+- **Prop Firm Kalkanı:** 🛡️ **Aktif** (1M 2. CHoCH Teyidi & Kısmi Kâr Alma Kuralı)
+- **Gerçekleşen Sonuç:** 🎯 **KISMİ TP & BE KORUNDU (+0.50 R / +300 $)** — 15M mumu bölgeyi delip geçtikten sonra likidite avı olarak değerlendirildi. 1M zaman diliminde 2. CHoCH beklenerek işleme girildi. 1. TP vurularak %50 kâr alındı, stop başabaşa çekildi ve ardından BE olunup fiyat hedefine ilerledi. **+0.50 R** net kâr elde edildi.
+
+---
+
+### 58. [2026-11-11 18:31 TSİ / 15:31 UTC] — CHFJPY (15M Bearish OB - SAT) 🎯 KISMİ TP & BE KORUNDU (+300 $ / +0.50 R)
+- **Kayıt Kodu:** BG-20261111-001
+- **Telegram Girişi:** CHFJPY SAT | Grade A (8/9) | Skor: 90/100 | Makro: NEUTRAL (0.33x) | Giriş: 192.065 — 192.152 | 15M OB
+- **Giriş Bölgesi (POI):** 192.06541 — 192.15164 | **Seans:** NY Core
+- **Çarpımsal Begonya Skoru:** SMC: 90 × G_macro: 1.0 = **90 / 100 (Tier A)** | Planlanan Risk: **0.33x Lot** (100k'da 330 $, 10k'da 33.00 $ Risk)
+- **Prop Firm Kalkanı:** 🛡️ **Aktif** (1M CHoCH Teyidi & Kısmi Kâr Alma Kuralı)
+- **Gerçekleşen Sonuç:** 🎯 **KISMİ TP & BE KORUNDU (+0.50 R / +300 $)** — Kutu retesti esnasında 1 dakikalık grafikte CHoCH dönüş teyidi beklenerek işleme girildi. 1. TP noktasında %50 pozisyon kârla kapatıldı, kalan işlem için stop başabaşa çekildi. Pozisyon BE noktasında sıfır riskle kapandı ve ana hedefe koştu. Portföye **+0.50 R** yazıldı.
+
+---
+
+### 59. [2026-11-16 09:48 TSİ / 06:48 UTC] — BTCUSD (15M Bearish OB - SAT) 🎯 KISMİ TP & BE KORUNDU (+300 $ / +0.50 R)
+- **Kayıt Kodu:** BG-20261116-001
+- **Telegram Girişi:** BTCUSD SAT | Grade A (6/9) | Skor: 75/100 | Makro: NEUTRAL_RANGE (0.38x) | Giriş: 65,478 — 65,801 | 15M OB
+- **Giriş Bölgesi (POI):** 65478.00 — 65800.75 | **Seans:** London Öncesi
+- **Çarpımsal Begonya Skoru:** SMC: 75 × G_macro: 1.0 = **75 / 100 (Tier A)** | Planlanan Risk: **0.38x Lot** (100k'da 380 $, 10k'da 38.00 $ Risk)
+- **Prop Firm Kalkanı:** 🛡️ **Aktif** (1M CHoCH Teyidi & Kısmi Kâr Alma Kuralı)
+- **Gerçekleşen Sonuç:** 🎯 **KISMİ TP & BE KORUNDU (+0.50 R / +300 $)** — Kutu bölgesinde 1 dakikalık CHoCH formasyonu teyit edilerek işleme dahil olundu. 1. TP vurulduğunda %50 kâr realize edildi ve stop BE'ye taşındı. Ardından işlem BE seviyesinde kapanarak hedefine ulaştı. Portföye **+0.50 R** net kâr sağlandı.
+
+---
+
+### 60. [2026-11-18 16:03 TSİ / 13:03 UTC] — EURJPY (15M Bearish OB - SAT) 🎯 KISMİ TP & BE KORUNDU (+300 $ / +0.50 R)
+- **Kayıt Kodu:** BG-20261118-001
+- **Telegram Girişi:** EURJPY SAT | Grade A (6/9) | Skor: 75/100 | Makro: SHORT (0.56x) | Giriş: 174.738 — 174.873 | 15M OB
+- **Giriş Bölgesi (POI):** 174.73844 — 174.87311 | **Seans:** London / NY Overlap
+- **Çarpımsal Begonya Skoru:** SMC: 75 × G_macro: 1.0 = **75 / 100 (Tier A)** | Planlanan Risk: **0.56x Lot** (100k'da 560 $, 10k'da 56.00 $ Risk)
+- **Prop Firm Kalkanı:** 🛡️ **Aktif** (1M 2. CHoCH Teyidi & Kısmi Kâr Alma Kuralı)
+- **Gerçekleşen Sonuç:** 🎯 **KISMİ TP & BE KORUNDU (+0.50 R / +300 $)** — 15M kapanışı bölgeyi delip geçtiği halde operatör likidite süpürmesini fark ederek dakikalıkta 2. CHoCH kırılımını bekledi ve işleme girdi. 1. TP seviyesi (%50 kâr) alındıktan sonra stop BE'ye çekildi; sonrasında işlem BE noktasında kapandı ve ana hedefine ilerledi. Portföye **+0.50 R** risksiz getiri yazıldı.

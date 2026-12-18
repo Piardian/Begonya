@@ -47,12 +47,15 @@ def generate_technical_report():
     pending_records = []
 
     for r in records:
-        outcome = r.get("post_trade_audit", {}).get("actual_outcome", "")
-        category = r.get("post_trade_audit", {}).get("outcome_category", "")
+        audit = r.get("post_trade_audit", {})
+        outcome = audit.get("operator_reported_outcome") or audit.get("actual_outcome", "")
+        category = audit.get("outcome_category", "")
+        r_value = float(audit.get("operator_reported_r", audit.get("realized_r", 0.0)) or 0.0)
+        usd_value = float(audit.get("operator_reported_usd_proxy", audit.get("realized_pnl_usd", audit.get("realized_usd", 0.0))) or 0.0)
         
-        if outcome in ["WIN", "WIN_PARTIAL_TP_AND_BE", "ACTIVE_RUNNER_1ST_TP_HIT"] or category in ["PROFIT", "PROFIT_AND_RUNNER_ACTIVE"]:
+        if outcome in ["WIN", "WIN_PARTIAL_TP_AND_BE", "ACTIVE_RUNNER_1ST_TP_HIT"] or category in ["PROFIT", "PROFIT_AND_RUNNER_ACTIVE"] or r_value > 0 or usd_value > 0:
             tp_records.append(r)
-        elif outcome == "LOSS" or category == "LOSS":
+        elif outcome == "LOSS" or category == "LOSS" or r_value < 0 or usd_value < 0:
             stop_records.append(r)
         elif outcome in ["INVALID_NO_ENTRY", "BREAK_EVEN"] or category in ["AVERTED_LOSS", "BREAK_EVEN_PROTECTED"]:
             protected_records.append(r)
@@ -63,45 +66,51 @@ def generate_technical_report():
         else:
             pending_records.append(r)
 
-    total_tp_usd = sum(r.get("post_trade_audit", {}).get("realized_usd", 0.0) or 0.0 for r in tp_records)
-    total_tp_r = sum(r.get("post_trade_audit", {}).get("realized_r", 0.0) or 0.0 for r in tp_records)
+    reported_usd = lambda r: r.get("post_trade_audit", {}).get("operator_reported_usd_proxy", r.get("post_trade_audit", {}).get("realized_usd", r.get("post_trade_audit", {}).get("realized_pnl_usd", 0.0))) or 0.0
+    reported_r = lambda r: r.get("post_trade_audit", {}).get("operator_reported_r", r.get("post_trade_audit", {}).get("realized_r", 0.0)) or 0.0
+    total_tp_usd = sum(reported_usd(r) for r in tp_records)
+    total_tp_r = sum(reported_r(r) for r in tp_records)
 
-    total_stop_usd = sum(r.get("post_trade_audit", {}).get("realized_usd", 0.0) or 0.0 for r in stop_records)
-    total_stop_r = sum(r.get("post_trade_audit", {}).get("realized_r", 0.0) or 0.0 for r in stop_records)
+    total_stop_usd = sum(reported_usd(r) for r in stop_records)
+    total_stop_r = sum(reported_r(r) for r in stop_records)
 
     net_usd = total_tp_usd + total_stop_usd
     net_r = total_tp_r + total_stop_r
 
     print("=" * 68)
-    print("           🏛️ BEGONYA BENCHMARK VE FİNANSAL BİLANÇO RAPORU")
+    print("        🏛️ BEGONYA OPERATÖR GÜNLÜĞÜ RAPORU")
+    print("        Bu sonuçlar broker dolumu/neti olarak doğrulanmamıştır.")
     print("=" * 68)
     print(f"Toplam İncelenen Sinyal: {len(records)}")
     print("-" * 68)
-    print("📊 5 KATEGORİLİ SİNYAL DAĞILIMI:")
-    print(f"  🎯 TP / KÂR ALINDI       : {len(tp_records):>2} Adet ({len(tp_records)/len(records)*100:>5.1f}%)")
-    print(f"  ❌ STOP / KAYIP          : {len(stop_records):>2} Adet ({len(stop_records)/len(records)*100:>5.1f}%)")
+    print("📊 Operatörce bildirilen sonuç dağılımı:")
+    print(f"  🟢 Pozitif beyan          : {len(tp_records):>2} Adet ({len(tp_records)/len(records)*100:>5.1f}%)")
+    print(f"  🔴 Negatif beyan          : {len(stop_records):>2} Adet ({len(stop_records)/len(records)*100:>5.1f}%)")
     print(f"  🛡️ KORUNDU / AVERTED LOSS: {len(protected_records):>2} Adet ({len(protected_records)/len(records)*100:>5.1f}%)")
     print(f"  🔄 AKTİF / İŞLEMDE       : {len(active_records):>2} Adet ({len(active_records)/len(records)*100:>5.1f}%)")
     print(f"  ⏳ BEKLEMEDE             : {len(pending_records):>2} Adet ({len(pending_records)/len(records)*100:>5.1f}%)")
     print("-" * 68)
-    print("💰 FİNANSAL BİLANÇO TABLOSU:")
-    print(f"  🟢 Brüt Kâr (TP)         : +{total_tp_usd:,.2f} $  (+{total_tp_r:.2f} R)")
-    print(f"  🔴 Brüt Zarar (Stop)     : {total_stop_usd:,.2f} $  ({total_stop_r:.2f} R)")
-    print(f"  🏆 NET KÂR / GELİR       : +{net_usd:,.2f} $  (+{net_r:.2f} R)")
-    print(f"  📈 Net Portföy Büyümesi  : +{net_r * 0.75:.2f}% (%0.75 sabit risk ile)")
+    broker_rows = [r for r in records if r.get("post_trade_audit", {}).get("broker_cash_reconciliation_status") == "MATCHED_MT5_POSITION_DEAL_CASH" and r.get("post_trade_audit", {}).get("broker_net_usd") is not None]
+    broker_net = sum(float(r["post_trade_audit"]["broker_net_usd"]) for r in broker_rows)
+    print("💰 Operatör günlüğü USD vekilleri (broker neti değildir):")
+    print(f"  🟢 Bildirilen kâr proxy : +{total_tp_usd:,.2f} $  ({total_tp_r:+.2f} R)")
+    print(f"  🔴 Bildirilen zarar proxy: {total_stop_usd:,.2f} $  ({total_stop_r:+.2f} R)")
+    print(f"  📒 Beyan toplamı         : {net_usd:+,.2f} $  ({net_r:+.2f} R)")
+    print(f"  🧾 Brokerla eşleşen kayıt: {len(broker_rows)} / {len(records)}")
+    print(f"  🏦 Broker nakit neti     : {broker_net:+,.2f} $" if broker_rows else "  🏦 Broker nakit neti     : UNAVAILABLE — eşleşmiş ticket/cash yok")
     print("=" * 68)
 
     if active_records:
         print("\n🔄 AKTİF AÇIK POZİSYONLAR:")
         for r in active_records:
             entry = r.get('smc_technical_layer', {}).get('entry_zone', [])
-            print(f"  • {r['record_id']} | {r['symbol']} ({r['trade_direction']}) | Giriş: {entry} | Durum: {r.get('post_trade_audit', {}).get('actual_outcome')}")
+            print(f"  • {r['record_id']} | {r['symbol']} ({r['trade_direction']}) | Giriş: {entry} | Operatör beyanı: {r.get('post_trade_audit', {}).get('operator_reported_outcome') or r.get('post_trade_audit', {}).get('actual_outcome')}")
 
     if pending_records:
         print("\n⏳ BEKLEMEDEKİ KURULUMLAR:")
         for r in pending_records:
             entry = r.get('smc_technical_layer', {}).get('entry_zone', [])
-            print(f"  • {r['record_id']} | {r['symbol']} ({r['trade_direction']}) | Giriş: {entry} | Durum: {r.get('post_trade_audit', {}).get('actual_outcome')}")
+            print(f"  • {r['record_id']} | {r['symbol']} ({r['trade_direction']}) | Giriş: {entry} | Operatör beyanı: {r.get('post_trade_audit', {}).get('operator_reported_outcome') or r.get('post_trade_audit', {}).get('actual_outcome')}")
     print()
 
 def generate_macro_report():

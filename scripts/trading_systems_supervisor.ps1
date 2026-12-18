@@ -92,7 +92,9 @@ function Ensure-Orchestrator {
         return
     }
 
-    Start-Process -FilePath $PythonExe -ArgumentList @("orchestrator\start_begonya.py") -WorkingDirectory $Root -WindowStyle Hidden
+    $venvPython = Join-Path $Root ".venv\Scripts\python.exe"
+    $targetPython = if (Test-Path -LiteralPath $venvPython) { $venvPython } else { $PythonExe }
+    Start-Process -FilePath $targetPython -ArgumentList @("orchestrator\start_begonya.py") -WorkingDirectory $Root -WindowStyle Hidden
     Start-Sleep -Seconds 5
     if (Test-LockedOrchestrator -LockPath $LockPath) {
         $pidValue = (Get-Content -Raw -LiteralPath $LockPath).Trim()

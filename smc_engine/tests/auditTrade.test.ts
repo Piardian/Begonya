@@ -10,7 +10,7 @@ describe('auditTrade user input parser', () => {
   });
 
   test('parses stop loss trade string with negative R', () => {
-    const res = parseUserTradeInput('BTCUSD 2 Ekim SAT -1R Stop');
+    const res = parseUserTradeInput('BTCUSD 2 Ekim 2026 SAT -1R Stop');
     expect(res.symbol).toBe('BTCUSD');
     expect(res.dateStr).toBe('2026-10-02');
     expect(res.direction).toBe('SHORT');
@@ -19,7 +19,7 @@ describe('auditTrade user input parser', () => {
   });
 
   test('parses Break Even trade string', () => {
-    const res = parseUserTradeInput('SOLUSD 3 Ekim AL BE korundu');
+    const res = parseUserTradeInput('SOLUSD 3 Ekim 2026 AL BE korundu');
     expect(res.symbol).toBe('SOLUSD');
     expect(res.direction).toBe('LONG');
     expect(res.outcome).toBe('BREAK_EVEN');
@@ -27,7 +27,7 @@ describe('auditTrade user input parser', () => {
   });
 
   test('parses 4R runner trade string', () => {
-    const res = parseUserTradeInput('NZDCHF 1 Ekim 4.5R TP aldım');
+    const res = parseUserTradeInput('NZDCHF 1 Ekim 2026 4.5R TP aldım');
     expect(res.symbol).toBe('NZDCHF');
     expect(res.outcome).toBe('WIN');
     expect(res.realizedR).toBe(4.5);

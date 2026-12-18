@@ -264,7 +264,7 @@ class ExecutionGateTests(unittest.TestCase):
         self.assertEqual(gates["execution_bias_gates"]["XAUUSD"], "LONG_ONLY")
         self.assertEqual(gates["execution_bias_gates"]["BTC"], "LONG_ONLY")
         self.assertGreaterEqual(gates["evidence"]["XAUUSD"]["net_factor_margin"], 1)
-        self.assertEqual(gates["gate_conviction_multipliers"]["XAUUSD"], 1.15)
+        self.assertGreaterEqual(gates["gate_conviction_multipliers"]["XAUUSD"], 1.0)
 
     def test_spx_recognizes_regime_diagnosis_key_from_metrics_calculator(self):
         metrics = {

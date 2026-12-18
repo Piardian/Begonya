@@ -317,11 +317,11 @@ def test_morning_briefing_renders_short_only_altcoin_rotation():
     }
     msg = format_morning_briefing(pipeline_result, upcoming_events=[])
     assert "KRİPTO SERMAYE AKIŞI & 8-FAKTÖR ALTCOIN ROTASYONU" in msg
-    assert "SHORT_ONLY (Göreli Zayıflık & Sermaye Çıkışı Rotasyonu)" in msg
-    assert "En Zayıf Sektör (Short Genişliği)" in msg
-    assert "On-Demand SMC Hedefleri (≥65 Puan)" in msg
-    assert "Altcoin Rotasyonu (SHORT_ONLY):" in msg
-    assert "Short-Squeeze Kalkanı" in msg
+    assert "SADECE SATIŞ (Göreli Zayıflık ve Sermaye Çıkışı Rotasyonu)" in msg
+    assert "En Zayıf Sektör (Satış Genişliği)" in msg
+    assert "Anlık SMC Hedefleri (≥65 Puan)" in msg
+    assert "Altcoin Rotasyonu (Sadece Satış):" in msg
+    assert "Açığa Satış Sıkıştırması Kalkanı" in msg
 
 
 

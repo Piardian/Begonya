@@ -36,6 +36,7 @@ import { captureMacroSnapshot } from './macroOutcomeEvidence';
 import { applyMacroRiskToPlan } from '../src/tradeExpectancyEngine';
 import { archiveSignalFlowMarket, recordSignalFlowEvent } from './signalFlowMeasurement';
 import { M1ConfirmationWatcher, classifyHtfPdRouting } from './m1ConfirmationWatcher';
+import { UserShadowPortfolioTracker } from './userShadowPortfolioTracker';
 
 const signalIntelligenceSnapshotWriter = new FileSignalIntelligenceSnapshotWriter();
 const signalRepository = new InMemorySignalRepository();
@@ -92,7 +93,9 @@ export async function pollAndProcess(
 
     if (timeframe === '15m') {
       try {
-        PaperOutcomeTracker.getInstance().update(symbol, candleStore.getCandles(symbol, '15m'));
+        const candles15mFeed = candleStore.getCandles(symbol, '15m');
+        PaperOutcomeTracker.getInstance().update(symbol, candles15mFeed);
+        UserShadowPortfolioTracker.getInstance().on15mCandles(symbol, candles15mFeed);
       } catch (trackerErr) {
         console.warn(`[PaperOutcomeTracker] Update failed for ${symbol}:`, trackerErr);
       }
@@ -355,14 +358,22 @@ export async function pollAndProcess(
               continue;
             }
 
-            // A2 (kullanıcı kararı): 4H veya 1H premium/discount işlem yönüne ters ise 15M kartı
-            // gönderilmez. Kurulum yalnızca 1M teyidi gelirse ve azaltılmış riskle bildirilir.
+            // A2 + Trend-Continuation Routing:
+            // Onaylı trend devamı (allowTrendContinuationPD) veya güçlü 4H uyumlu yüksek skorlu A/A+ kurulumlarda
+            // 15M kartı gizlenmez; savunmacı risk uyarısıyla gönderilir ve 1M teyidi FOLLOW_UP olarak izlenir.
+            // Yalnızca trend devamı onayı olmayan karşıt HTF P/D kurulumları CONFIRMATION_ONLY moduna alınır.
             const htfRouting = classifyHtfPdRouting(candidate);
             if (htfRouting.requiresM1Confirmation) {
               const watcherRegistered = M1ConfirmationWatcher.getInstance().register(candidate, {
                 mode: 'CONFIRMATION_ONLY',
                 reason: htfRouting.reason,
+                riskMultiplier: htfRouting.riskMultiplier,
               });
+              try {
+                UserShadowPortfolioTracker.getInstance().registerCandidate(candidate);
+              } catch (shadowErr) {
+                console.warn(`[UserShadowPortfolioTracker] Registration failed for ${signalId}:`, shadowErr);
+              }
               console.log(
                 `[Signal: ${signalId}] 15M card withheld: ${htfRouting.reason} ` +
                   `(M1 watcher ${watcherRegistered ? 'registered' : 'NOT registered'})`
@@ -418,7 +429,16 @@ export async function pollAndProcess(
               const queued = deliveryQueue.enqueue(candidate, queuedAt);
               if (queued.state === 'QUEUED' || queued.state === 'DISPATCHING' || queued.state === 'RATE_LIMIT_RETRY') {
                 setupFamilyGuard.recordNotification(candidate);
-                M1ConfirmationWatcher.getInstance().register(candidate, { mode: 'FOLLOW_UP' });
+                M1ConfirmationWatcher.getInstance().register(candidate, {
+                  mode: 'FOLLOW_UP',
+                  reason: htfRouting.reason !== 'HTF P/D uyumlu' ? htfRouting.reason : undefined,
+                  riskMultiplier: htfRouting.riskMultiplier,
+                });
+                try {
+                  UserShadowPortfolioTracker.getInstance().registerCandidate(candidate);
+                } catch (shadowErr) {
+                  console.warn(`[UserShadowPortfolioTracker] Registration failed for ${signalId}:`, shadowErr);
+                }
               }
               pendingTransferredToQueue = queued.state === 'QUEUED' ||
                 queued.state === 'DISPATCHING' ||
@@ -563,6 +583,11 @@ export async function pollAndProcess(
             markCandidateAsNotified(notifiedStore, candidate);
             setupFamilyGuard.recordNotification(candidate);
             M1ConfirmationWatcher.getInstance().register(candidate, { mode: 'FOLLOW_UP' });
+            try {
+              UserShadowPortfolioTracker.getInstance().registerCandidate(candidate);
+            } catch (shadowErr) {
+              console.warn(`[UserShadowPortfolioTracker] Registration failed for ${signalId}:`, shadowErr);
+            }
             try {
               const macroSnapshot = captureMacroSnapshot(candidate);
               PaperOutcomeTracker.getInstance().registerCandidate(candidate, macroSnapshot);

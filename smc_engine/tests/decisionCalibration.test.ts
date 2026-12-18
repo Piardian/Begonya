@@ -146,6 +146,39 @@ describe('Decision Calibration RC-3', () => {
     expect(calibration.checks.some(check => check.code === 'POI_QUALITY' && check.status === 'PASS')).toBe(true);
     expect(Object.isFrozen(calibration)).toBe(true);
   });
+
+  test('admits 2nd-touch Grade A setups (poiTestCount=2, poiQuality=-1) while blocking 3+ touches', () => {
+    const secondTouch = calibrateDecision({
+      tradeDirection: 'long',
+      bias4H: 'bullish',
+      bias1H: 'bullish',
+      pd4H: 'discount',
+      pd1H: 'discount',
+      pd15M: 'discount',
+      poiTestCount: 2,
+      grade: 'A',
+      score: 7,
+      blockReasons: [],
+      breakdown: { htfBiasPD: 2, displacement: 2, structure: 2, sweep: 2, poiQuality: -1 },
+    });
+    expect(secondTouch.status).toBe('ELIGIBLE');
+    expect(secondTouch.checks.some(check => check.code === 'POI_QUALITY' && check.status === 'PASS')).toBe(true);
+
+    const thirdTouch = calibrateDecision({
+      tradeDirection: 'long',
+      bias4H: 'bullish',
+      bias1H: 'bullish',
+      pd4H: 'discount',
+      pd1H: 'discount',
+      pd15M: 'discount',
+      poiTestCount: 3,
+      grade: 'A',
+      score: 6,
+      blockReasons: [],
+      breakdown: { htfBiasPD: 2, displacement: 2, structure: 2, sweep: 2, poiQuality: -2 },
+    });
+    expect(thirdTouch.status).toBe('FILTERED');
+  });
 });
 
 function buildCandidate(overrides: Partial<NotificationCandidate> = {}): NotificationCandidate {

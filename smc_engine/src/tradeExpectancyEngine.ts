@@ -152,12 +152,30 @@ export function calculateTradeExpectancyPlan(input: CalculateExpectancyInput): T
     zoneCosts.spreadDistance + zoneCosts.slippageDistance + zoneCosts.commissionDistance);
   let activeMagnet = input.liquidityMagnet;
   const bestZoneEntry = sign === 1 ? zoneLow : zoneHigh;
-  // The closest actionable pool must not be skipped merely to display a larger R multiple.
+  const isUnviableSingleSwingKink = (m: typeof activeMagnet): boolean => {
+    if (!m?.isActive || (m.pointsCount ?? 1) > 1) return false;
+    const distFromRef = sign * (m.priceLevel - referenceEntryPrice);
+    if (distFromRef <= 0) return true;
+    return (distFromRef - nominalCostDistance) / (referenceRisk + nominalCostDistance) < minimumAcceptableRR;
+  };
+  // Multi-swing EQH/EQL pools (`pointsCount >= 2`) must never be skipped merely to display a larger R multiple.
+  // However, a single minor pullback swing (`pointsCount === 1`) that cannot clear `minimumAcceptableRR` from `referenceEntryPrice`
+  // is an internal TP1 pullback kink rather than the structural TP2 target; look past it when a structural swing exists.
   if (input.swings15m || input.swings1h) {
-    const nearest = resolveDisplayLiquidityMagnet(input.swings15m ?? [], bestZoneEntry, direction, symbol,
+    let nearest = resolveDisplayLiquidityMagnet(input.swings15m ?? [], bestZoneEntry, direction, symbol,
       input.candles15m, input.currentIndex15m, input.swings1h, input.candles1h, input.currentIndex1h, 0);
+    if (isUnviableSingleSwingKink(nearest)) {
+      const refOffsetFromBest = Math.max(0, sign * (referenceEntryPrice - bestZoneEntry));
+      const minStructuralTargetPips = (refOffsetFromBest + (referenceRisk + nominalCostDistance) * minimumAcceptableRR + nominalCostDistance) / pip;
+      const structuralTarget = resolveDisplayLiquidityMagnet(input.swings15m ?? [], bestZoneEntry, direction, symbol,
+        input.candles15m, input.currentIndex15m, input.swings1h, input.candles1h, input.currentIndex1h, minStructuralTargetPips);
+      if (structuralTarget?.isActive && sign * (structuralTarget.priceLevel - bestZoneEntry) > 0) {
+        nearest = structuralTarget;
+      }
+    }
     if (nearest?.isActive && sign * (nearest.priceLevel - bestZoneEntry) > 0 &&
         (!activeMagnet?.isActive || sign * (activeMagnet.priceLevel - bestZoneEntry) <= 0 ||
+        isUnviableSingleSwingKink(activeMagnet) ||
         Math.abs(nearest.priceLevel - bestZoneEntry) < Math.abs(activeMagnet.priceLevel - bestZoneEntry))) activeMagnet = nearest;
   }
   let targetDistance = referenceRisk * 2.5;

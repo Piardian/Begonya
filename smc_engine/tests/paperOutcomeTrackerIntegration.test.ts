@@ -36,6 +36,9 @@ describe('PaperOutcomeTracker Macro Integration Lifecycle', () => {
         riskReward: 2.0,
         breakEvenAtR: 1.0,
         stopBufferPips: 2,
+        // Classic single-target lifecycle under test (production default uses partial TP + tiered trailing).
+        enablePartialTp: false,
+        enableTieredTrailing: false,
       },
     });
 

@@ -250,6 +250,54 @@ def build_economic_regime_snapshot(
         else None
     )
 
+    jp_policy_rate = _num(fred, "JP_POLICY_RATE")
+    jp_policy_rate_previous = _num(fred, "JP_POLICY_RATE_PREVIOUS")
+    us_minus_jp_bps = (
+        round((dff - jp_policy_rate) * 100.0, 1)
+        if dff is not None and jp_policy_rate is not None
+        else None
+    )
+    jp02y_val = (
+        float(market_data["JP02Y"]["value"])
+        if isinstance((market_data or {}).get("JP02Y"), Mapping)
+        and isinstance(market_data["JP02Y"].get("value"), (int, float))
+        else None
+    )
+    jp10y_val = (
+        float(market_data["JP10Y"]["value"])
+        if isinstance((market_data or {}).get("JP10Y"), Mapping)
+        and isinstance(market_data["JP10Y"].get("value"), (int, float))
+        else None
+    )
+
+    ch_policy_rate = _num(fred, "CH_POLICY_RATE")
+    ch_policy_rate_previous = _num(fred, "CH_POLICY_RATE_PREVIOUS")
+    us_minus_ch_bps = (
+        round((dff - ch_policy_rate) * 100.0, 1)
+        if dff is not None and ch_policy_rate is not None
+        else None
+    )
+    ch_saron_val = (
+        float(market_data["CH_SARON"]["value"])
+        if isinstance((market_data or {}).get("CH_SARON"), Mapping)
+        and isinstance(market_data["CH_SARON"].get("value"), (int, float))
+        else None
+    )
+
+    t5yifr = _num(fred, "T5YIFR")
+    t5yifr_delta = _delta(fred, "T5YIFR")
+    t10yie = _num(fred, "T10YIE")
+    dfii10 = _num(fred, "DFII10")
+    if t5yifr is not None:
+        if t5yifr >= 2.45 or (t5yifr_delta is not None and t5yifr_delta >= 0.15):
+            infl_exp_signal = "UNANCHORED_INFLATION_RISK"
+        elif t5yifr < 2.00:
+            infl_exp_signal = "DISINFLATIONARY_COOLING"
+        else:
+            infl_exp_signal = "ANCHORED"
+    else:
+        infl_exp_signal = "UNAVAILABLE"
+
     manufacturing_pmi = _num(fred, "ISM_MANUFACTURING_PMI")
     manufacturing_pmi_delta = _delta(fred, "ISM_MANUFACTURING_PMI")
     services_activity = _num(fred, "ISM_SERVICES_ACTIVITY")
@@ -360,6 +408,38 @@ def build_economic_regime_snapshot(
             "ecb_deposit_rate_change_pp_4w": ecb_deposit_delta,
             "us_minus_ecb_policy_spread_bps": us_minus_ecb_bps,
             "source_note": "Euro-area HICP from Eurostat via FRED; ECB Deposit Facility Rate from ECB via FRED.",
+        },
+        "japan_policy": {
+            "status": "COMPLETE" if jp_policy_rate is not None or jp02y_val is not None else "UNAVAILABLE",
+            "policy_rate_pct": jp_policy_rate,
+            "previous_policy_rate_pct": jp_policy_rate_previous,
+            "us_minus_jp_policy_spread_bps": us_minus_jp_bps,
+            "jgb_2y_yield_pct": jp02y_val,
+            "jgb_10y_yield_pct": jp10y_val,
+            "source": fred.get("data_quality", {}).get("jp_policy_rate", {}).get(
+                "source", "Bank of Japan Call Rate + Ministry of Finance Japan Official JGB Curve"
+            ),
+            "observation_date": fred.get("JP_POLICY_RATE_SOURCE_DATE"),
+        },
+        "swiss_policy": {
+            "status": "COMPLETE" if ch_policy_rate is not None or ch_saron_val is not None else "UNAVAILABLE",
+            "policy_rate_pct": ch_policy_rate,
+            "previous_policy_rate_pct": ch_policy_rate_previous,
+            "us_minus_ch_policy_spread_bps": us_minus_ch_bps,
+            "saron_rate_pct": ch_saron_val,
+            "source": fred.get("data_quality", {}).get("ch_policy_rate", {}).get(
+                "source", "Swiss National Bank Official Policy Rate & SARON (snbgwdzid)"
+            ),
+            "observation_date": fred.get("CH_POLICY_RATE_SOURCE_DATE"),
+        },
+        "inflation_expectations_regime": {
+            "status": "COMPLETE" if t5yifr is not None else "UNAVAILABLE",
+            "signal": infl_exp_signal,
+            "forward_5y5y_inflation_pct": t5yifr,
+            "forward_5y5y_change_pp_4w": t5yifr_delta,
+            "breakeven_10y_pct": t10yie,
+            "real_yield_10y_tips_pct": dfii10,
+            "source": "FRED T5YIFR (5-Year, 5-Year Forward Inflation Expectation Rate)",
         },
         "policy_regime": {
             "dff_pct": dff,

@@ -60,6 +60,7 @@ def _front_fed_funds_future(
 
 def _fed_funds_futures_curve(
     market_data: Optional[Mapping[str, Any]],
+    dff: Optional[float] = None,
 ) -> Dict[str, Any]:
     raw = (market_data or {}).get("FED_FUNDS_FUTURES_CURVE")
     if raw is None:
@@ -103,9 +104,27 @@ def _fed_funds_futures_curve(
             "methodology_warning": "No valid contract rows in Fed Funds futures curve.",
         }
 
+    front_rate = rows[0]["implied_rate_pct"]
+    terminal_rate = rows[-1]["implied_rate_pct"]
+    curve_slope_bps = round((terminal_rate - front_rate) * 100.0, 1)
+    terminal_vs_dff_bps = None if dff is None else round((terminal_rate - dff) * 100.0, 1)
+    if curve_slope_bps <= -15.0 or (terminal_vs_dff_bps is not None and terminal_vs_dff_bps <= -25.0):
+        curve_direction = "PRICING_EASING_CYCLE"
+    elif curve_slope_bps >= 15.0 or (terminal_vs_dff_bps is not None and terminal_vs_dff_bps >= 25.0):
+        curve_direction = "PRICING_RATE_HIKES"
+    else:
+        curve_direction = "FLAT_POLICY_HOLD"
+
     return {
         "status": "AVAILABLE",
         "contracts": rows,
+        "front_contract": rows[0]["contract"],
+        "terminal_contract": rows[-1]["contract"],
+        "front_implied_rate_pct": round(front_rate, 4),
+        "terminal_implied_rate_pct": round(terminal_rate, 4),
+        "curve_slope_bps": curve_slope_bps,
+        "terminal_vs_dff_bps": terminal_vs_dff_bps,
+        "curve_direction": curve_direction,
         "methodology_note": "Each contract is converted as 100 minus price. The curve describes market-implied average Fed Funds rates by delivery month; it is not converted into meeting probabilities.",
     }
 
@@ -178,7 +197,7 @@ def build_policy_expectations(
     dff = _number(fred.get("DFF"))
     sofr = _number(fred.get("SOFR"))
     front = _front_fed_funds_future(market_data, dff)
-    curve = _fed_funds_futures_curve(market_data)
+    curve = _fed_funds_futures_curve(market_data, dff=dff)
     ois = _usd_ois_curve(market_data)
 
     return {

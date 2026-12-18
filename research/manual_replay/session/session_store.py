@@ -26,6 +26,12 @@ from manual_replay.timeline.replay_clock import ReplayClock
 from manual_replay.simulator.execution_engine import ExecutionEngine, ManualOrder, TradeRecord
 from manual_replay.simulator.cost_profile import CostProfile, get_cost_profile
 from manual_replay.macro.pit_macro_adapter import PitMacroAdapter, MacroSnapshot
+from manual_replay.strategies.registry import get_active_strategy_id
+from manual_replay.strategies.nas100_ny_model1 import (
+    MODEL1_DECISION_COLUMNS,
+    Nas100NyModel1Scanner,
+    RISK_PERCENT as MODEL1_RISK_PERCENT,
+)
 
 logger = logging.getLogger("Begonya.ManualReplay.SessionStore")
 
@@ -42,6 +48,8 @@ class ReplaySession:
         session_id: Optional[str] = None,
         data_adapter: Optional[HistoricalDataAdapter] = None,
         cost_profile: Optional[CostProfile] = None,
+        strategy_id: Optional[str] = None,
+        banned_csv: Optional[Path] = None,
     ):
         self.symbol = symbol.replace("/", "").replace("-", "").upper()
         if not self.symbol:
@@ -51,6 +59,7 @@ class ReplaySession:
         self.session_id = session_id or f"session_{self.symbol}_{uuid.uuid4().hex[:8]}"
         self.initial_balance = float(initial_balance)
         self.created_at_iso = datetime.now(timezone.utc).isoformat()
+        self.strategy_id = (strategy_id or get_active_strategy_id()).upper()
 
         self.data_adapter = data_adapter or HistoricalDataAdapter()
         self.manifest = self.data_adapter.prepare_dataset(self.symbol)
@@ -62,6 +71,15 @@ class ReplaySession:
         self.cost_profile = cost_profile or get_cost_profile(self.symbol)
         self.engine = ExecutionEngine(self.symbol, initial_balance=initial_balance, cost_profile=self.cost_profile)
         self.macro_adapter = PitMacroAdapter()
+
+        # Activate NAS100_NY_MODEL1 scanner only on NAS100/MNQ/BLIND_NAS100_* symbols
+        is_nas100_sym = self.symbol in {"NAS100", "MNQ"} or self.symbol.startswith("BLIND_NAS100")
+        self.scanner: Optional[Nas100NyModel1Scanner] = (
+            Nas100NyModel1Scanner(self.symbol, banned_csv=banned_csv)
+            if (self.strategy_id == "NAS100_NY_MODEL1" and is_nas100_sym)
+            else None
+        )
+        self.model1_decisions: List[Dict[str, Any]] = []
 
     def advance_bar(self, timeframe: str = "1m", count: int = 1) -> Dict[str, Any]:
         """Advances chronologically and processes every M1 bar that closes in the interval."""
@@ -90,6 +108,14 @@ class ReplaySession:
             end_idx = bisect.bisect_right(self._m1_close_times, new_time)
             for candle in self._m1_candles[start_idx:end_idx]:
                 self.engine.process_candle(candle)
+                if self.scanner is not None:
+                    self.scanner.on_closed_m1_candle(candle)
+                    if self.engine.open_position is not None and self.scanner.is_force_close_bar(candle):
+                        trade = self.engine.close_position_manually(candle.open, candle.timestamp)
+                        self.engine.log_event("MODEL1_FORCE_CLOSE_1545_ET", candle.timestamp, {
+                            "trade_id": trade.trade_id,
+                            "exit_price": trade.exit_price,
+                        })
 
         self.clock.set_time(new_time)
         self.engine.log_event("REPLAY_ADVANCED", new_time, {
@@ -127,6 +153,16 @@ class ReplaySession:
                     f"SELL LIMIT ({price:.{precision}f}) must be above current market price ({current_market:.{precision}f})"
                 )
 
+        if self.scanner is not None:
+            self.scanner.validate_manual_order(
+                current_time_ms=self.clock.current_time,
+                direction=normalized_direction,
+                entry_price=price,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+            )
+            risk_percent = MODEL1_RISK_PERCENT
+
         macro_snap = self.macro_adapter.get_macro_snapshot(self.symbol, self.clock.current_time)
 
         order = self.engine.place_order(
@@ -141,6 +177,9 @@ class ReplaySession:
             reason_tag=reason_tag,
             macro_snapshot=macro_snap.to_dict(),
         )
+        if self.scanner is not None:
+            ny_d = self.scanner.get_state(self.clock.current_time)["ny_date"]
+            self.scanner.record_entered_trade(ny_d)
         return {
             "order": order.to_dict(),
             "macro_snapshot": macro_snap.to_dict(),
@@ -197,6 +236,7 @@ class ReplaySession:
         return {
             "session_id": self.session_id,
             "symbol": self.symbol,
+            "strategy_id": self.strategy_id,
             "created_at_iso": self.created_at_iso,
             "clock": self.clock.get_state(),
             "balance": round(self.engine.balance, 2),
@@ -206,9 +246,73 @@ class ReplaySession:
             "orders": [o.to_dict() for o in self.engine.orders.values()],
             "trades": [t.to_dict() for t in self.engine.trade_history],
             "macro": macro_snap.to_dict(),
+            "model1_scanner": self.scanner.get_state(self.clock.current_time) if self.scanner else None,
+            "model1_decisions": list(self.model1_decisions),
             "metrics": self.engine.get_summary_metrics(),
             "closed_trade_count": len(self.engine.trade_history),
         }
+
+    def log_model1_decision(
+        self,
+        blind_id: str,
+        direction: str,
+        htf_poi: str,
+        decision: str,
+        pass_reason: str = "",
+        score_5: int = 0,
+        stop_pts: float = 12.0,
+        raw_r: Optional[float] = None,
+        notes: str = "",
+        entry_price: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Logs a GIRILDI or PAS decision with 5-point card; auto-evaluates hypothetical raw_r if omitted."""
+        dec = decision.strip().upper()
+        if dec not in {"GIRILDI", "PAS"}:
+            raise ValueError("decision must be 'GIRILDI' or 'PAS'")
+        if not (0 <= int(score_5) <= 5):
+            raise ValueError("score_5 must be an integer between 0 and 5")
+        if float(stop_pts) < 12.0:
+            raise ValueError("stop_pts must be >= 12.0")
+
+        computed_raw_r = raw_r
+        if computed_raw_r is None:
+            ref_px = entry_price if entry_price is not None else self.clock.get_latest_price()
+            if ref_px is not None:
+                computed_raw_r = Nas100NyModel1Scanner.compute_hypothetical_raw_r(
+                    self._m1_candles,
+                    self.clock.current_time,
+                    direction,
+                    float(ref_px),
+                    float(stop_pts),
+                )
+            else:
+                computed_raw_r = 0.0
+
+        row = {
+            "blind_id": blind_id.strip() or self.symbol,
+            "direction": direction.strip().upper(),
+            "htf_poi": htf_poi.strip(),
+            "decision": dec,
+            "pass_reason": "" if dec == "GIRILDI" else pass_reason.strip(),
+            "score_5": int(score_5),
+            "stop_pts": round(float(stop_pts), 2),
+            "raw_r": round(float(computed_raw_r), 4),
+            "notes": notes.strip(),
+        }
+        self.model1_decisions.append(row)
+        self.engine.log_event("MODEL1_DECISION_LOGGED", self.clock.current_time, row)
+        return row
+
+    def export_model1_decisions_csv(self, out_path: Optional[Path] = None) -> Path:
+        import csv as _csv
+        target = out_path or (DEFAULT_SESSION_DIR / f"{self.session_id}_model1_decisions.csv")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "w", encoding="utf-8", newline="") as f:
+            writer = _csv.DictWriter(f, fieldnames=MODEL1_DECISION_COLUMNS)
+            writer.writeheader()
+            for row in self.model1_decisions:
+                writer.writerow({k: row.get(k, "") for k in MODEL1_DECISION_COLUMNS})
+        return target
 
     def save_to_disk(self, save_dir: Optional[Path] = None) -> Path:
         """Serializes session state, trade logs, and event logs to a JSON artifact."""

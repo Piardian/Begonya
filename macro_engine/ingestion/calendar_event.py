@@ -21,6 +21,7 @@ class CalendarEventIngestion:
     URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
     CACHE_TTL_SECONDS = 900  # 15 dakika
     CACHE_FILE = Path(__file__).resolve().parent.parent / "gateways" / "calendar_cache.json"
+    SURPRISE_HISTORY_FILE = Path(__file__).resolve().parent.parent / "data" / "cache" / "surprise_history.json"
 
     _cache: Optional[List[Dict[str, Any]]] = None
     _cache_time: Optional[dt.datetime] = None
@@ -55,6 +56,57 @@ class CalendarEventIngestion:
             cls.CACHE_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         except Exception as e:
             logger.warning("Could not persist calendar cache to disk: %s", e)
+
+    @classmethod
+    def record_released_surprises(cls, events: List[Dict[str, Any]]) -> None:
+        """Gerçekleşen (actual & forecast dolu) takvim verilerini 30 günlük yuvarlanan önbelleğe kaydeder."""
+        released = [
+            ev for ev in events
+            if ev.get("actual") not in (None, "") and ev.get("forecast") not in (None, "")
+        ]
+        if not released:
+            return
+        try:
+            existing: List[Dict[str, Any]] = []
+            if cls.SURPRISE_HISTORY_FILE.exists():
+                raw = json.loads(cls.SURPRISE_HISTORY_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    existing = raw
+
+            merged_map: Dict[str, Dict[str, Any]] = {}
+            cutoff = (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=35)).isoformat()
+            for item in existing + released:
+                d_str = str(item.get("date") or item.get("time") or "")[:10]
+                if d_str and d_str < cutoff:
+                    continue
+                key = f"{d_str}|{str(item.get('country', '')).upper()}|{str(item.get('title', '')).strip()}"
+                merged_map[key] = {
+                    "title": item.get("title"),
+                    "country": str(item.get("country", "USD")).upper(),
+                    "date": item.get("date") or item.get("time"),
+                    "actual": item.get("actual"),
+                    "forecast": item.get("forecast"),
+                    "previous": item.get("previous"),
+                    "impact": item.get("impact", "High"),
+                }
+
+            cls.SURPRISE_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+            cls.SURPRISE_HISTORY_FILE.write_text(
+                json.dumps(list(merged_map.values()), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            logger.warning("Surprise history cache yazılamadı: %s", exc)
+
+    @classmethod
+    def load_surprise_history(cls) -> List[Dict[str, Any]]:
+        if not cls.SURPRISE_HISTORY_FILE.exists():
+            return []
+        try:
+            raw = json.loads(cls.SURPRISE_HISTORY_FILE.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, list) else []
+        except Exception:
+            return []
 
     async def fetch_latest_events(self) -> List[Dict[str, Any]]:
         now = dt.datetime.now(dt.timezone.utc)
@@ -93,11 +145,12 @@ class CalendarEventIngestion:
                     if not isinstance(events, list):
                         raise RuntimeError("Calendar payload is not a list")
 
-                    # Başarılı: Önbelleği güncelle
+                    # Başarılı: Önbelleği ve 30 günlük gerçekleşen sürpriz defterini güncelle
                     CalendarEventIngestion._cache = events
                     CalendarEventIngestion._cache_time = now
                     CalendarEventIngestion._last_status = "LIVE"
                     self._save_disk_cache(now, events)
+                    self.record_released_surprises(events)
                     return list(events)
         except Exception as exc:
             # 3. Hata durumunda: 2 saate kadar bayat önbellek varsa uyararak kullan

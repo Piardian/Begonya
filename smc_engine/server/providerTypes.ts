@@ -9,6 +9,8 @@ export interface ProviderRequest {
   readonly outputSize: number;
   /** Maximum useful age in the queue, before making a network request. */
   readonly maxQueueAgeMs?: number;
+  /** Optional priority boost (subtracts from base timeframe priority) for live active POI M1 watches. */
+  readonly priorityBoost?: number;
 }
 
 export interface ProviderResponseMetadata {

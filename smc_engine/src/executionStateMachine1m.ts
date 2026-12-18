@@ -1,4 +1,5 @@
 import { Candle } from './types';
+import { getDecimalPrecision } from './assetMetrics';
 
 export type LtfExecutionPhase =
   | 'IDLE'
@@ -201,13 +202,17 @@ export class LtfExecutionStateMachine {
         }
       } else {
         // Once touched, how many bars since penetration?
+        // If confirmation already armed a limit order (LIMIT_ARMED), allow up to 6h (360 bars) for retest.
         const barsSinceTouch = cIdx - this.poiPenetratedIndex;
-        const maxConfirmBars = this.context.maxMonitoringBars ?? 60;
+        const baseMaxBars = this.context.maxMonitoringBars ?? 60;
+        const maxConfirmBars = this.phase === 'LIMIT_ARMED' ? Math.max(baseMaxBars, 360) : baseMaxBars;
         if (barsSinceTouch > maxConfirmBars) {
           this.phase = 'EXPIRED';
           this.outcome = 'EXPIRED';
           this.exitTimestamp = candle.timestamp;
-          this.terminationReason = `Kutuya dokunulduktan sonra ${maxConfirmBars} bar içinde 1M teyit/CHoCH oluşmadı; işlem iptal edildi.`;
+          this.terminationReason = this.phase === 'EXPIRED' && this.order
+            ? `1M teyidi sonrası ${maxConfirmBars} bar içinde limit girişe retest gelmedi; işlem iptal edildi.`
+            : `Kutuya dokunulduktan sonra ${maxConfirmBars} bar içinde 1M teyit/CHoCH oluşmadı; işlem iptal edildi.`;
           return this.phase;
         }
       }
@@ -257,6 +262,23 @@ export class LtfExecutionStateMachine {
       if (sweep && sweep.swept) {
         this.sweepEvent = sweep;
         this.phase = 'SWEEP_DETECTED';
+        return this.phase;
+      }
+
+      // Direct V-reversal 1M CHoCH + Displacement off the 15M POI (when the 15M POI tap itself
+      // acts as the mitigation extreme without printing a separate internal double-bottom/top sweep).
+      const direct = this.evaluateDirect1mChochDisplacement(cIdx);
+      if (direct) {
+        this.sweepEvent = direct.sweepEvent;
+        this.displacementEvent = direct.displacement;
+        this.breakerBlock = direct.displacement.breakerBlock;
+        this.phase = 'DISPLACEMENT_CONFIRMED';
+        const fvg = this.evaluate1mFvg(cIdx);
+        if (fvg) {
+          this.fvgImbalance = fvg;
+          this.order = this.buildLtfOrder(fvg, direct.sweepEvent.sweepExtremePrice, this.breakerBlock);
+          this.phase = 'LIMIT_ARMED';
+        }
       }
       return this.phase;
     }
@@ -305,6 +327,17 @@ export class LtfExecutionStateMachine {
       return this.phase;
     }
 
+    // 3b. Phase: DISPLACEMENT_CONFIRMED -> Arm limit order once 3-bar window is available
+    if (this.phase === 'DISPLACEMENT_CONFIRMED') {
+      const fvg = this.evaluate1mFvg(cIdx);
+      if (fvg && this.sweepEvent) {
+        this.fvgImbalance = fvg;
+        this.order = this.buildLtfOrder(fvg, this.sweepEvent.sweepExtremePrice, this.breakerBlock);
+        this.phase = 'LIMIT_ARMED';
+      }
+      return this.phase;
+    }
+
     // 4. Phase: LIMIT_ARMED -> Waiting for 1M Retest into FVG
     if (this.phase === 'LIMIT_ARMED') {
       if (!this.order) return this.phase;
@@ -328,6 +361,20 @@ export class LtfExecutionStateMachine {
       const filled = isLong
         ? candle.low <= this.order.entryPrice
         : candle.high >= this.order.entryPrice;
+
+      // Target front-run guard: if fixed 15M target is swept BEFORE limit entry fills, cancel stale limit.
+      if (!filled && this.context.targetPrice !== undefined) {
+        const targetFrontRun = isLong
+          ? candle.high >= this.order.takeProfit
+          : candle.low <= this.order.takeProfit;
+        if (targetFrontRun) {
+          this.phase = 'EXPIRED';
+          this.outcome = 'EXPIRED';
+          this.exitTimestamp = candle.timestamp;
+          this.terminationReason = '1M limit girişe dönmeden önce 15M ana likidite hedefi alındı; emir iptal edildi.';
+          return this.phase;
+        }
+      }
 
       if (filled) {
         this.phase = 'FILLED';
@@ -514,12 +561,116 @@ export class LtfExecutionStateMachine {
     return null;
   }
 
+  private evaluateDirect1mChochDisplacement(
+    currentIdx: number
+  ): { sweepEvent: LtfSweepEvent; displacement: LtfDisplacementEvent } | null {
+    if (this.poiPenetratedIndex < 0 || currentIdx < this.poiPenetratedIndex + 2) {
+      return null;
+    }
+
+    const isLong = this.context.direction === 'long';
+    const c = this.candles1m[currentIdx];
+    const range = c.high - c.low;
+    if (range <= 0) return null;
+
+    const body = Math.abs(c.close - c.open);
+    const bodyRatio = body / range;
+    if (bodyRatio < 0.50) return null;
+    if (isLong ? c.close <= c.open : c.close >= c.open) return null;
+
+    const priorZoneBars = this.candles1m.slice(this.poiPenetratedIndex, currentIdx);
+    if (priorZoneBars.length < 2) return null;
+
+    let anchorIdx = this.poiPenetratedIndex;
+    let anchorExtreme = isLong ? this.candles1m[anchorIdx].low : this.candles1m[anchorIdx].high;
+    for (let i = this.poiPenetratedIndex; i <= currentIdx; i++) {
+      const b = this.candles1m[i];
+      if (isLong ? b.low < anchorExtreme : b.high > anchorExtreme) {
+        anchorExtreme = isLong ? b.low : b.high;
+        if (i < currentIdx) anchorIdx = i;
+      }
+    }
+
+    // Prefer a zero-lookahead 3-bar counter-pivot formed before currentIdx
+    let chochLevel: number | null = null;
+    let bbCandle: Candle | null = null;
+    const scanStart = Math.max(1, this.poiPenetratedIndex - 1);
+    for (let p = currentIdx - 2; p >= scanStart; p--) {
+      if (p + 1 > currentIdx - 1) continue;
+      const prev = this.candles1m[p - 1];
+      const curr = this.candles1m[p];
+      const next = this.candles1m[p + 1];
+      if (isLong && curr.high > prev.high && curr.high >= next.high) {
+        chochLevel = curr.high;
+        bbCandle = curr;
+        break;
+      }
+      if (!isLong && curr.low < prev.low && curr.low <= next.low) {
+        chochLevel = curr.low;
+        bbCandle = curr;
+        break;
+      }
+    }
+
+    if (chochLevel === null) {
+      const refSlice = anchorIdx > this.poiPenetratedIndex
+        ? this.candles1m.slice(this.poiPenetratedIndex, anchorIdx)
+        : [this.candles1m[this.poiPenetratedIndex]];
+      if (refSlice.length === 0) return null;
+      if (isLong) {
+        chochLevel = Math.max(...refSlice.map(b => b.high));
+        bbCandle = refSlice.find(b => b.high === chochLevel) ?? refSlice[0];
+      } else {
+        chochLevel = Math.min(...refSlice.map(b => b.low));
+        bbCandle = refSlice.find(b => b.low === chochLevel) ?? refSlice[0];
+      }
+    }
+
+    const brokeChoch = isLong ? c.close > chochLevel : c.close < chochLevel;
+    if (!brokeChoch || !bbCandle) return null;
+
+    const anchorBar = this.candles1m[anchorIdx];
+    const anchorRange = Math.max(anchorBar.high - anchorBar.low, this.context.pipSize);
+    const wickRatio = isLong
+      ? (Math.min(anchorBar.open, anchorBar.close) - anchorBar.low) / anchorRange
+      : (anchorBar.high - Math.max(anchorBar.open, anchorBar.close)) / anchorRange;
+
+    const bbIdx = this.candles1m.indexOf(bbCandle);
+    const breakerBlock: LtfBreakerBlock = {
+      breakerHigh: bbCandle.high,
+      breakerLow: bbCandle.low,
+      breakerMid: (bbCandle.high + bbCandle.low) * 0.5,
+      formedAtIndex: bbIdx >= 0 ? bbIdx : currentIdx - 1,
+      chochLevel,
+    };
+
+    return {
+      sweepEvent: {
+        swept: true,
+        candleIndex: anchorIdx,
+        timestamp: anchorBar.timestamp,
+        sweepExtremePrice: anchorExtreme,
+        sweptLevel: isLong ? this.context.zoneHigh : this.context.zoneLow,
+        wickRatio: Math.max(0, wickRatio),
+      },
+      displacement: {
+        displaced: true,
+        candleIndex: currentIdx,
+        timestamp: c.timestamp,
+        chochLevel,
+        bodyRatio,
+        rangePips: range / this.context.pipSize,
+        breakerBlock,
+      },
+    };
+  }
+
   private evaluate1mDisplacement(currentIdx: number): LtfDisplacementEvent | null {
     if (!this.sweepEvent) return null;
     const sweepIdx = this.sweepEvent.candleIndex;
 
-    // Must happen within 1 to 6 bars after sweep
-    if (currentIdx <= sweepIdx || currentIdx > sweepIdx + 6) {
+    // Allow up to 30 minutes after the 1M sweep while sweepExtremePrice holds intact
+    if (currentIdx <= sweepIdx || currentIdx > sweepIdx + 30) {
       return null;
     }
 
@@ -534,7 +685,7 @@ export class LtfExecutionStateMachine {
     // Body must be dominant (>= 50% of candle range)
     if (bodyRatio < 0.50) return null;
 
-    // Identify internal CHoCH level: swing points formed inside POI before the sweep
+    // Identify internal CHoCH level: pre-sweep POI swing or a confirmed post-sweep 3-bar pivot
     let searchBars: Candle[] = [];
     if (this.poiPenetratedIndex >= 0 && sweepIdx > this.poiPenetratedIndex) {
       searchBars = this.candles1m.slice(this.poiPenetratedIndex + 1, sweepIdx);
@@ -542,13 +693,32 @@ export class LtfExecutionStateMachine {
     if (searchBars.length === 0) {
       searchBars = this.candles1m.slice(Math.max(0, sweepIdx - 2), sweepIdx);
     }
-    if (searchBars.length === 0) return null;
+
+    let postSweepPivotCandle: Candle | null = null;
+    for (let p = currentIdx - 2; p > sweepIdx; p--) {
+      if (p - 1 < 0 || p + 1 > currentIdx - 1) continue;
+      const prev = this.candles1m[p - 1];
+      const curr = this.candles1m[p];
+      const next = this.candles1m[p + 1];
+      if (isLong && curr.high > prev.high && curr.high >= next.high) {
+        postSweepPivotCandle = curr;
+        break;
+      }
+      if (!isLong && curr.low < prev.low && curr.low <= next.low) {
+        postSweepPivotCandle = curr;
+        break;
+      }
+    }
+
+    if (searchBars.length === 0 && !postSweepPivotCandle) return null;
 
     if (isLong) {
       if (c.close <= c.open) return null; // Must be bullish
-      const chochLevel = Math.max(...searchBars.map(b => b.high));
+      const preChoch = searchBars.length > 0 ? Math.max(...searchBars.map(b => b.high)) : Number.POSITIVE_INFINITY;
+      const usePostPivot = postSweepPivotCandle !== null && c.close > postSweepPivotCandle.high && c.close <= preChoch;
+      const chochLevel = usePostPivot ? postSweepPivotCandle!.high : preChoch;
       if (c.close > chochLevel) {
-        const bbCandle = searchBars.find(b => b.high === chochLevel) || c;
+        const bbCandle = usePostPivot ? postSweepPivotCandle! : (searchBars.find(b => b.high === chochLevel) || c);
         const bbIdx = this.candles1m.indexOf(bbCandle);
         const breakerBlock: LtfBreakerBlock = {
           breakerHigh: bbCandle.high,
@@ -569,9 +739,11 @@ export class LtfExecutionStateMachine {
       }
     } else {
       if (c.close >= c.open) return null; // Must be bearish
-      const chochLevel = Math.min(...searchBars.map(b => b.low));
+      const preChoch = searchBars.length > 0 ? Math.min(...searchBars.map(b => b.low)) : Number.NEGATIVE_INFINITY;
+      const usePostPivot = postSweepPivotCandle !== null && c.close < postSweepPivotCandle.low && c.close >= preChoch;
+      const chochLevel = usePostPivot ? postSweepPivotCandle!.low : preChoch;
       if (c.close < chochLevel) {
-        const bbCandle = searchBars.find(b => b.low === chochLevel) || c;
+        const bbCandle = usePostPivot ? postSweepPivotCandle! : (searchBars.find(b => b.low === chochLevel) || c);
         const bbIdx = this.candles1m.indexOf(bbCandle);
         const breakerBlock: LtfBreakerBlock = {
           breakerHigh: bbCandle.high,
@@ -698,11 +870,12 @@ export class LtfExecutionStateMachine {
         ? entryPrice + riskDistance * targetRR
         : entryPrice - riskDistance * targetRR;
 
+    const precisionScale = 10 ** Math.max(5, getDecimalPrecision(this.context.symbol));
     return {
-      entryPrice: Math.round(entryPrice * 100000) / 100000,
-      stopLoss: Math.round(stopLoss * 100000) / 100000,
-      takeProfit: Math.round(takeProfit * 100000) / 100000,
-      riskDistance: Math.round(riskDistance * 100000) / 100000,
+      entryPrice: Math.round(entryPrice * precisionScale) / precisionScale,
+      stopLoss: Math.round(stopLoss * precisionScale) / precisionScale,
+      takeProfit: Math.round(takeProfit * precisionScale) / precisionScale,
+      riskDistance: Math.round(riskDistance * precisionScale) / precisionScale,
       riskPips: Math.round(riskPips * 10) / 10,
       targetRR,
       sweepExtreme: sweepExtremePrice,

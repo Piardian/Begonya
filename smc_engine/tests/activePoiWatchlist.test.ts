@@ -104,9 +104,9 @@ describe('ActivePoiWatchlist', () => {
     expect(all[0].status).toBe('INVALIDATED');
   });
 
-  it('should expire POIs older than DEFAULT_TTL_MS (24h)', () => {
+  it('should expire POIs older than DEFAULT_TTL_MS (72h)', () => {
     const watchlist = new ActivePoiWatchlist(testDir);
-    const oldTimestamp = Date.now() - (25 * 60 * 60 * 1000); // 25 hours ago
+    const oldTimestamp = Date.now() - ActivePoiWatchlist.DEFAULT_TTL_MS - (60 * 60 * 1000); // TTL + 1 hour ago
 
     watchlist.registerOrUpdatePoi({
       symbol: 'SEIUSD',
@@ -139,6 +139,9 @@ describe('ActivePoiWatchlist', () => {
       formedTimestamp: now - 1000,
       breakTimestamp: now - 500,
     });
+
+    // Registration writes are debounced; flush explicitly before reloading.
+    watchlist1.save();
 
     // New instance loading from same test directory
     const watchlist2 = new ActivePoiWatchlist(testDir);

@@ -24,10 +24,16 @@ def acquire(script):
     if error == 183:
         print("INSTANCE_ALREADY_RUNNING: " + str(target), flush=True)
         raise SystemExit(0)
+    # Exclude current PID and Windows venv redirector ancestor PIDs (e.g. .venv\Scripts\python.exe shim).
+    ignored_pids = {os.getpid(), os.getppid()}
+    try:
+        ignored_pids.update(parent.pid for parent in psutil.Process(os.getpid()).parents())
+    except (psutil.Error, OSError):
+        pass
     # Compatibility with workers started before this guard was deployed.
     for proc in psutil.process_iter(["pid", "name", "cmdline"]):
         proc_name = (proc.info.get("name") or "").lower()
-        if proc.pid == os.getpid() or proc_name not in ("python.exe", "pythonw.exe"):
+        if proc.pid in ignored_pids or proc_name not in ("python.exe", "pythonw.exe"):
             continue
         try:
             args = proc.info.get("cmdline") or []

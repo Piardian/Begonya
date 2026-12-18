@@ -18,12 +18,17 @@ let globalQueue: DeterministicProviderQueue | null = null;
 export async function fetchCandles(
   symbol: Symbol,
   timeframe: Timeframe,
-  outputSize: number
+  outputSize: number,
+  options?: { readonly maxQueueAgeMs?: number; readonly priorityBoost?: number }
 ): Promise<StoredCandle[]> {
   if (isCryptoSymbol(symbol) || isOnDemandAltcoinSymbol(symbol)) {
     try {
       return await fetchBinanceSpotCandles(symbol, timeframe, outputSize);
     } catch (error) {
+      // Retry Binance once for on-demand altcoins; never burn Twelve Data FX credits on unsupported altcoin symbols (HTTP 404).
+      if (isOnDemandAltcoinSymbol(symbol)) {
+        return await fetchBinanceSpotCandles(symbol, timeframe, outputSize);
+      }
       const reason = error instanceof Error ? error.message : String(error);
       console.warn(`[Binance] Fallback to Twelve Data for ${symbol} ${timeframe}: ${reason}`);
     }
@@ -33,6 +38,8 @@ export async function fetchCandles(
     symbol,
     timeframe,
     outputSize,
+    ...(options?.maxQueueAgeMs !== undefined ? { maxQueueAgeMs: options.maxQueueAgeMs } : {}),
+    ...(options?.priorityBoost !== undefined ? { priorityBoost: options.priorityBoost } : {}),
   });
   return result.candles;
 }

@@ -33,6 +33,7 @@ _ENV_DATA_PATHS = [
     if p.strip()
 ]
 DEFAULT_DATA_SEARCH_PATHS = _ENV_DATA_PATHS + [
+    _REPO_ROOT / "research" / "manual_replay" / "blind_packs",
     _REPO_ROOT / "smc_engine" / "data" / "1m_backtest",
     _REPO_ROOT / "smc_engine" / "data",
     Path.home() / "Begonya" / "smc_engine" / "data" / "1m_backtest",

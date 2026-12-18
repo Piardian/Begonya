@@ -424,12 +424,13 @@ def main():
     parser.add_argument("--daemon", action="store_true", help="Arka plan izleme döngüsünü başlat")
     parser.add_argument("--status", action="store_true", help="Yaklaşan tetikleyicileri listele")
     parser.add_argument("--briefing", action="store_true", help="Sabah makro bültenini hemen oluştur ve Telegram'a gönder")
+    parser.add_argument("--force", action="store_true", help="Tarih kilidini yoksayarak sabah bültenini zorla yeniden gönder")
     args = parser.parse_args()
 
     scheduler = MacroEventScheduler()
 
     if args.briefing:
-        scheduler.send_morning_briefing()
+        scheduler.send_morning_briefing(force=args.force)
     elif args.once:
         scheduler.run_cycle(trigger_source="CLI --once")
     elif args.status:

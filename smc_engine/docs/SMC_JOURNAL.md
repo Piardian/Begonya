@@ -1770,6 +1770,331 @@ Bu bölüm, sistemin erken döneminde üretilen ve loglardan çıkarılan işlem
 
 ---
 
+### 102. [2026-11-04 16:02 TSİ / 13:02 UTC] — AUDCAD (15M FVG - AL)
+
+- **Kaynak:** Telegram Sinyali (`signalId: AUDCAD_15m_FVG_1793767500000_1793767500000`)
+- **Giriş Bölgesi:** 0.97259 — 0.9739 | **Midpoint:** 0.97324 | **Grade:** A (8/9) | **Mıknatıs:** EQH (Esit Tepeler - BSL Miknatisi): 3 tepe @ 0.9797 (25.1 pip yukarida)
+- **Kullanıcı Sonucu:** 🛡️ **GİRİLMEDİ / KORUNDU (1M Onay Vermedi / Deldi Geçti)**
+  - Operatör bildirimi: *"ltf confirme vermedi"*.
+- **Botun Benchmark Takibi:** ⏳ **EXPIRED (0 R / Tetiklenmedi)**
+  - Mekanik motor durumu: Entry was not triggered within 16 completed 15M candles.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🛡️ **1M Koruma Kalkanı:** Fiyatın bölgeyi dikey delip geçtiği anda 1M onayını beklemek, gereksiz -1.0R stop kaybını önleyerek sermayeyi doğrudan kurtarmıştır.
+
+---
+
+### 103. [2026-11-12 14:47 TSİ / 11:47 UTC] — XAUUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: XAUUSD_15m_OB_1794469500000_1794471300000`)
+- **Giriş Bölgesi:** 3955.96814 — 3966.67989 | **Midpoint:** 3961.32402 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 3 dip @ 3920.0327 (252.4 pip asagida) [1H]
+- **Kullanıcı Sonucu:** 🛡️ **GİRİLMEDİ / KORUNDU (1M Onay Vermedi / Deldi Geçti)**
+  - Operatör bildirimi: *"ltf confirme vermedi"*.
+- **Botun Benchmark Takibi:** ⏳ **EXPIRED (0 R / Tetiklenmedi)**
+  - Mekanik motor durumu: Entry was not triggered within 72 market hours (288 completed 15M candles, excluding weekends).
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🔄 **Continuation / Çoklu Bildirim:** XAUUSD sert düşüş trendinde peş peşe 3 kez 15M OB oluşturdu. Modelin aynı pariteden trend devamı (Model 2 Continuation) sinyali üretmesi teknik olarak normaldir; ancak 1M LTF onayı beklenmesi hatalı girişleri engellemiştir.
+
+---
+
+### 104. [2026-11-12 21:19 TSİ / 18:19 UTC] — XAUUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: XAUUSD_15m_OB_1794492900000_1794494700000`)
+- **Giriş Bölgesi:** 3887.3419 — 3908.3874 | **Midpoint:** 3897.86465 | **Grade:** A (7/9) | **Mıknatıs:** SSL (Tekil Dip Likiditesi - Hedef Miknatis): 1 dip @ 3865.9245 (178.5 pip asagida) | Ana Dip: 3853.2676
+- **Kullanıcı Sonucu:** 🛡️ **GİRİLMEDİ / KORUNDU (1M Onay Vermedi / Deldi Geçti)**
+  - Operatör bildirimi: *"ltf confirme vermedi"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Entry-candle stop-first OHLC resolution; target-only credit requires entry at candle open.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🔄 **Continuation / Çoklu Bildirim:** XAUUSD sert düşüş trendinde peş peşe 3 kez 15M OB oluşturdu. Modelin aynı pariteden trend devamı (Model 2 Continuation) sinyali üretmesi teknik olarak normaldir; ancak 1M LTF onayı beklenmesi hatalı girişleri engellemiştir.
+
+---
+
+### 105. [2026-11-13 03:33 TSİ / 00:33 UTC] — XAUUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: XAUUSD_15m_OB_1794513600000_1794516300000`)
+- **Giriş Bölgesi:** 3880.78237 — 3886.05093 | **Midpoint:** 3883.41665 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 3 dip @ 3874.1964 (93.2 pip asagida)
+- **Kullanıcı Sonucu:** 🛡️ **GİRİLMEDİ / KORUNDU (1M Onay Vermedi / Deldi Geçti)**
+  - Operatör bildirimi: *"ltf confirme vermedi aynı pariteden 3 mesaj geldi ama galiba contunation model olduğu için sorun yok ama bi sorun varsa ve o yüzden öyle yaptıysa düzeltelim"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Entry-candle stop-first OHLC resolution; target-only credit requires entry at candle open.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🔄 **Continuation / Çoklu Bildirim:** XAUUSD sert düşüş trendinde peş peşe 3 kez 15M OB oluşturdu. Modelin aynı pariteden trend devamı (Model 2 Continuation) sinyali üretmesi teknik olarak normaldir; ancak 1M LTF onayı beklenmesi hatalı girişleri engellemiştir.
+
+---
+
+### 106. [2026-11-16 12:06 TSİ / 09:06 UTC] — GBPUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: GBPUSD_15m_OB_1794581100000_1794584700000`)
+- **Giriş Bölgesi:** 1.32394 — 1.32514 | **Midpoint:** 1.32454 | **Grade:** A (6/9) | **Mıknatıs:** SSL (Tekil Dip Likiditesi - Hedef Miknatis): 1 dip @ 1.3201 (14.6 pip asagida) | Ana Dip: 1.3197
+- **Kullanıcı Sonucu:** ⏳ **GİRİLMEDİ (0 R / Kutuya Gelmedi)**
+  - Operatör bildirimi: *"fiyat bölgeye gelmedi"*.
+- **Botun Benchmark Takibi:** ⏳ **EXPIRED (0 R / Tetiklenmedi)**
+  - Mekanik motor durumu: Entry was not triggered within 72 market hours (288 completed 15M candles, excluding weekends).
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⏳ **Sabır Disiplini:** Kutuya retest gelmediğinde veya 1M onayı olmadan hedefe giden hareketlerde FOMO yapmayarak sermaye korunmuştur.
+
+---
+
+### 107. [2026-11-14 10:16 TSİ / 07:16 UTC] — BTCUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: BTCUSD_15m_OB_1794624300000_1794627000000`)
+- **Giriş Bölgesi:** 67474.18 — 67828.01 | **Midpoint:** 67651.095 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 66861.9450 (522.1 pip asagida)
+- **Kullanıcı Sonucu:** ⚠️ **KAÇIRILDI (1M Onayı Gelmedi / Fiyat Direkt Hedefe Ulaştı)**
+  - Operatör bildirimi: *"ltf confirmasyon vermedi ve direkt hedefine gitti"*.
+- **Botun Benchmark Takibi:** ⏳ **EXPIRED (0 R / Tetiklenmedi)**
+  - Mekanik motor durumu: Entry was not triggered within 72 market hours (288 completed 15M candles, excluding weekends).
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⏳ **Sabır Disiplini:** Kutuya retest gelmediğinde veya 1M onayı olmadan hedefe giden hareketlerde FOMO yapmayarak sermaye korunmuştur.
+
+---
+
+### 108. [2026-11-16 09:45 TSİ / 06:45 UTC] — BTCUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: BTCUSD_15m_OB_1794748500000_1794752100000`)
+- **Giriş Bölgesi:** 65478 — 65800.75 | **Midpoint:** 65639.375 | **Grade:** A (7/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 3 dip @ 64243.8867 (411.5 pip asagida)
+- **Kullanıcı Sonucu:** ⚠️ **KAÇIRILDI (1M Onayı Gelmedi / Fiyat Direkt Hedefe Ulaştı)**
+  - Operatör bildirimi: *"ltf confimasyon vermedi direkt tpye gitti"*.
+- **Botun Benchmark Takibi:** 🎯 **TAKE PROFIT (+2.0 R)**
+  - Mekanik motor durumu: Target level was reached by subsequent market data.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⏳ **Sabır Disiplini:** Kutuya retest gelmediğinde veya 1M onayı olmadan hedefe giden hareketlerde FOMO yapmayarak sermaye korunmuştur.
+
+---
+
+### 109. [2026-11-16 13:31 TSİ / 10:31 UTC] — AUDJPY (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: AUDJPY_15m_OB_1794786300000_1794788100000`)
+- **Giriş Bölgesi:** 108.24135 — 108.35158 | **Midpoint:** 108.29646 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 3 dip @ 107.6722 (21.4 pip asagida)
+- **Kullanıcı Sonucu:** ⏳ **GİRİLMEDİ (0 R / Kutuya Gelmedi)**
+  - Operatör bildirimi: *"kutuya gelmedi"*.
+- **Botun Benchmark Takibi:** ⏳ **EXPIRED (0 R / Tetiklenmedi)**
+  - Mekanik motor durumu: Entry was not triggered within 72 market hours (288 completed 15M candles, excluding weekends).
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⏳ **Sabır Disiplini:** Kutuya retest gelmediğinde veya 1M onayı olmadan hedefe giden hareketlerde FOMO yapmayarak sermaye korunmuştur.
+
+---
+
+### 110. [2026-11-16 14:17 TSİ / 11:17 UTC] — SOLUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: SOLUSD_15m_OB_1794786300000_1794789000000`)
+- **Giriş Bölgesi:** 72.52 — 72.84 | **Midpoint:** 72.68 | **Grade:** A (8/9) | **Mıknatıs:** SSL (Tekil Dip Likiditesi - Hedef Miknatis): 1 dip @ 70.4500 (131 pip asagida) | Ana Dip: 67.4100
+- **Kullanıcı Sonucu:** ❌ **STOP LOSS (-1.0 R)**
+  - Operatör bildirimi: *"stop oldu - 1 r %1"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Entry-candle stop-first OHLC resolution; target-only credit requires entry at candle open.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🛑 **Disiplinli Risk:** Stop gerçekleştiğinde kurala sadık kalınarak sabit %1R risk ile kayıp sınırlandırılmıştır.
+
+---
+
+### 111. [2026-11-16 15:17 TSİ / 12:17 UTC] — GBPUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: GBPUSD_15m_OB_1794819600000_1794820500000`)
+- **Giriş Bölgesi:** 1.32135 — 1.32247 | **Midpoint:** 1.32191 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 1.3185 (9.1 pip asagida)
+- **Kullanıcı Sonucu:** ⚠️ **KAÇIRILDI (1M Onayı Gelmedi / Fiyat Direkt Hedefe Ulaştı)**
+  - Operatör bildirimi: *"ltf confimasyon vermedi direkt tpye gitti"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Stop level was reached by subsequent market data. Same-candle conflicts resolve to STOP_LOSS_FIRST.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⏳ **Sabır Disiplini:** Kutuya retest gelmediğinde veya 1M onayı olmadan hedefe giden hareketlerde FOMO yapmayarak sermaye korunmuştur.
+
+---
+
+### 112. [2026-11-16 17:48 TSİ / 14:48 UTC] — ETHUSD (15M FVG - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: ETHUSD_15m_FVG_1794664800000_1794668400000`)
+- **Giriş Bölgesi:** 1879.16 — 1890.04 | **Midpoint:** 1884.6 | **Grade:** A (8/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 1785.7750 (66.8 pip asagida)
+- **Kullanıcı Sonucu:** ⏳ **GİRİLMEDİ (0 R / Kutuya Gelmedi)**
+  - Operatör bildirimi: *"kutuya gelmedi"*.
+- **Botun Benchmark Takibi:** ⏳ **EXPIRED (0 R / Tetiklenmedi)**
+  - Mekanik motor durumu: Entry was not triggered within 72 market hours (288 completed 15M candles, excluding weekends).
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⏳ **Sabır Disiplini:** Kutuya retest gelmediğinde veya 1M onayı olmadan hedefe giden hareketlerde FOMO yapmayarak sermaye korunmuştur.
+
+---
+
+### 113. [2026-11-16 18:18 TSİ / 15:18 UTC] — SOLUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: SOLUSD_15m_OB_1794839400000_1794841200000`)
+- **Giriş Bölgesi:** 71.18 — 72.92 | **Midpoint:** 72.05 | **Grade:** A (6/9) | **Mıknatıs:** SSL (Tekil Dip Likiditesi - Hedef Miknatis): 1 dip @ 69.5000 (79 pip asagida) | Ana Dip: 67.4100
+- **Kullanıcı Sonucu:** ❌ **STOP LOSS (-1.0 R)**
+  - Operatör bildirimi: *"aynı yapı sadce biri fvg diğeri ob bunuda stop sayalım %1 -1r"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Stop level was reached by subsequent market data. Same-candle conflicts resolve to STOP_LOSS_FIRST.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🛑 **Disiplinli Risk:** Stop gerçekleştiğinde kurala sadık kalınarak sabit %1R risk ile kayıp sınırlandırılmıştır.
+
+---
+
+### 114. [2026-11-17 11:47 TSİ / 08:47 UTC] — AUDJPY (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: AUDJPY_15m_OB_1794885300000_1794888000000`)
+- **Giriş Bölgesi:** 107.43638 — 107.52033 | **Midpoint:** 107.47835 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 107.1447 (8 pip asagida)
+- **Kullanıcı Sonucu:** ❌ **STOP LOSS (-1.0 R)**
+  - Operatör bildirimi: *"stop oldu %1 -1r"*.
+- **Botun Benchmark Takibi:** 🎯 **TAKE PROFIT (+2.0 R)**
+  - Mekanik motor durumu: Trade reached +2.0R (TP1 50% at 1.0R, TP2 25% at 2.0R) and remaining 25% stopped out by trailing stop at +2.07R.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🛑 **Disiplinli Risk:** Stop gerçekleştiğinde kurala sadık kalınarak sabit %1R risk ile kayıp sınırlandırılmıştır.
+
+---
+
+### 115. [2026-11-17 19:18 TSİ / 16:18 UTC] — SOLUSD (15M OB - AL)
+
+- **Kaynak:** Telegram Sinyali (`signalId: SOLUSD_15m_OB_1794912300000_1794914100000`)
+- **Giriş Bölgesi:** 72.06 — 72.42 | **Midpoint:** 72.24 | **Grade:** A (6/9) | **Mıknatıs:** EQH (Esit Tepeler - BSL Miknatisi): 2 tepe @ 75.8000 (321 pip yukarida)
+- **Kullanıcı Sonucu:** 🎯 **+0.5R NET KÂR (TP Alındı)**
+  - Operatör bildirimi: *"1.tp 1r de%50 tp aldık net kazanç 0.5r"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Entry-candle stop-first OHLC resolution; target-only credit requires entry at candle open.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🎯 **Kademeli Kâr Gücü:** 1R'de %50 kâr alıp stopu BE'ye çekmek riski anında sıfırlamış ve stressiz kâr realizasyonu sağlamıştır.
+
+---
+
+### 116. [2026-11-18 10:21 TSİ / 07:21 UTC] — SOLUSD (15M OB - AL)
+
+- **Kaynak:** Telegram Sinyali (`signalId: SOLUSD_15m_OB_1794976200000_1794978900000`)
+- **Giriş Bölgesi:** 74.81 — 75.15 | **Midpoint:** 74.98 | **Grade:** A (6/9) | **Mıknatıs:** EQH (Esit Tepeler - BSL Miknatisi): 2 tepe @ 75.6350 (75.5 pip yukarida)
+- **Kullanıcı Sonucu:** ⚠️ **PAS GEÇİLDİ (Kutunun İçinde Geç Sinyal / Arızalı Bildirim)**
+  - Operatör bildirimi: *"kutunun içinde bildirim geldi arızalı"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Entry-candle stop-first OHLC resolution; target-only credit requires entry at candle open.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⚠️ **Kutunun İçinde Geç Bildirim (İnceleme Konusu):** Fiyat POI kutusunun içindeyken veya geçtikten sonra gelen bildirimler icra açısından geçersizdir. Tetikleme gecikmesi/veri akışı filtresi kontrol edilmelidir.
+
+---
+
+### 117. [2026-11-18 16:06 TSİ / 13:06 UTC] — EURJPY (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: EURJPY_15m_OB_1794987900000_1794990600000`)
+- **Giriş Bölgesi:** 174.73844 — 174.87311 | **Midpoint:** 174.80577 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 174.6495 (17.1 pip asagida)
+- **Kullanıcı Sonucu:** 🎯 **+0.5R NET KÂR (TP Alındı)**
+  - Operatör bildirimi: *"1.tp 1r de%50 tp aldık net kazanç 0.5r sonrasında hedefe gitti ama disipline uyuldu"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Stop level was reached by subsequent market data. Same-candle conflicts resolve to STOP_LOSS_FIRST.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🎯 **Kademeli Kâr Gücü:** 1R'de %50 kâr alıp stopu BE'ye çekmek riski anında sıfırlamış ve stressiz kâr realizasyonu sağlamıştır.
+
+---
+
+### 118. [2026-11-18 17:39 TSİ / 14:39 UTC] — AUDJPY (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: AUDJPY_15m_OB_1795008600000_1795011300000`)
+- **Giriş Bölgesi:** 107.28307 — 107.37828 | **Midpoint:** 107.33067 | **Grade:** A (7/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 3 dip @ 107.1777 (2.7 pip asagida)
+- **Kullanıcı Sonucu:** ⚠️ **KAÇIRILDI (1M Onayı Gelmedi / Fiyat Direkt Hedefe Ulaştı)**
+  - Operatör bildirimi: *"ltf confirmasyon vermedi direkt hedefe ulaştı"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Entry-candle stop-first OHLC resolution; target-only credit requires entry at candle open.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⏳ **Sabır Disiplini:** Kutuya retest gelmediğinde veya 1M onayı olmadan hedefe giden hareketlerde FOMO yapmayarak sermaye korunmuştur.
+
+---
+
+### 119. [2026-11-18 23:17 TSİ / 20:17 UTC] — ETHUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: ETHUSD_15m_OB_1795026600000_1795028400000`)
+- **Giriş Bölgesi:** 1767.5 — 1774.59 | **Midpoint:** 1771.045 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 1752.2950 (3.6 pip asagida)
+- **Kullanıcı Sonucu:** 🛡️ **GİRİLMEDİ / KORUNDU (1M Onay Vermedi / Deldi Geçti)**
+  - Operatör bildirimi: *"ltf confirmasyon vermedi delti geçti"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Stop level was reached by subsequent market data. Same-candle conflicts resolve to STOP_LOSS_FIRST.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🛡️ **1M Koruma Kalkanı:** Fiyatın bölgeyi dikey delip geçtiği anda 1M onayını beklemek, gereksiz -1.0R stop kaybını önleyerek sermayeyi doğrudan kurtarmıştır.
+
+---
+
+### 120. [2026-11-19 09:03 TSİ / 06:03 UTC] — LTCUSD (15M FVG - AL)
+
+- **Kaynak:** Telegram Sinyali (`signalId: LTCUSD_15m_FVG_1795058100000_1795059000000`)
+- **Giriş Bölgesi:** 43.99 — 44.17 | **Midpoint:** 44.08 | **Grade:** A (7/9) | **Mıknatıs:** EQH (Esit Tepeler - BSL Miknatisi): 2 tepe @ 44.6500 (16 pip yukarida)
+- **Kullanıcı Sonucu:** 🛡️ **GİRİLMEDİ / KORUNDU (1M Onay Vermedi / Deldi Geçti)**
+  - Operatör bildirimi: *"ltf confirme vemedi deldi geçti"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Stop level was reached by subsequent market data. Same-candle conflicts resolve to STOP_LOSS_FIRST.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🛡️ **1M Koruma Kalkanı:** Fiyatın bölgeyi dikey delip geçtiği anda 1M onayını beklemek, gereksiz -1.0R stop kaybını önleyerek sermayeyi doğrudan kurtarmıştır.
+
+---
+
+### 121. [2026-11-19 21:17 TSİ / 18:17 UTC] — AUDJPY (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: AUDJPY_15m_OB_1795105800000_1795107600000`)
+- **Giriş Bölgesi:** 106.67009 — 106.87447 | **Midpoint:** 106.77228 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 106.2557 (38.5 pip asagida)
+- **Kullanıcı Sonucu:** 🎯 **+2.2R NET KÂR (TP Alındı)**
+  - Operatör bildirimi: *"tp olduk 1. tp %50 kar aldık 2.5 r %25 tp aldık gerisini tralik stop ile 4 r da kapattık net kazanç 2.2R"*.
+- **Botun Benchmark Takibi:** ⏳ **BEKLEMEDE / PENDING**
+  - Mekanik motor durumu: Model 16 bar / 72 saat takip süreci.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🏆 **Mükemmel Trend Takibi & Trailing:** AUDJPY düşüşünde 1R'de %50 kısmi kâr alınıp kalan pozisyonun 2.5R ve 4R trailing stop ile sürülmesi, trendin tüm suyunu sıkarak kasaya net dev kâr yazdırmıştır.
+
+---
+
+### 122. [2026-11-20 09:08 TSİ / 06:08 UTC] — AUDJPY (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: AUDJPY_15m_OB_1795132800000_1795134600000`)
+- **Giriş Bölgesi:** 106.27696 — 106.43232 | **Midpoint:** 106.35464 | **Grade:** A (7/9) | **Mıknatıs:** SSL (Tekil Dip Likiditesi - Hedef Miknatis): 1 dip @ 105.7973 (31.6 pip asagida)
+- **Kullanıcı Sonucu:** 🎯 **+1.7R NET KÂR (TP Alındı)**
+  - Operatör bildirimi: *"tp olduk 1. tp %50 kar aldık 2.5 r %50 tp aldık gerisini net kazanç 1.7R"*.
+- **Botun Benchmark Takibi:** 🎯 **TAKE PROFIT (+2.0 R)**
+  - Mekanik motor durumu: Trade reached +2.0R (TP1 50% at 1.0R, TP2 25% at 2.0R) and remaining 25% stopped out by trailing stop at +1.79R.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🏆 **Mükemmel Trend Takibi & Trailing:** AUDJPY düşüşünde 1R'de %50 kısmi kâr alınıp kalan pozisyonun 2.5R ve 4R trailing stop ile sürülmesi, trendin tüm suyunu sıkarak kasaya net dev kâr yazdırmıştır.
+
+---
+
+### 123. [2026-11-20 09:09 TSİ / 06:09 UTC] — BTCUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: BTCUSD_15m_OB_1795136400000_1795139100000`)
+- **Giriş Bölgesi:** 62049.52 — 62639.52 | **Midpoint:** 62344.52 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 61408.6550 (507.4 pip asagida)
+- **Kullanıcı Sonucu:** ❌ **STOP LOSS (-1.0 R)**
+  - Operatör bildirimi: *"stop oldu -1r"*.
+- **Botun Benchmark Takibi:** ⏳ **BEKLEMEDE / PENDING**
+  - Mekanik motor durumu: Model 16 bar / 72 saat takip süreci.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🛑 **Disiplinli Risk:** Stop gerçekleştiğinde kurala sadık kalınarak sabit %1R risk ile kayıp sınırlandırılmıştır.
+
+---
+
+### 124. [2026-11-20 09:26 TSİ / 06:26 UTC] — GBPJPY (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: GBPJPY_15m_OB_1795132800000_1795135500000`)
+- **Giriş Bölgesi:** 209.00555 — 209.20319 | **Midpoint:** 209.10437 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 208.4243 (30.8 pip asagida)
+- **Kullanıcı Sonucu:** ⏳ **BEKLEMEDE (0 R / Henüz Kutuya Gelmedi - Canlı Takipte)**
+  - Operatör bildirimi: *"bekliyoruz halen daha gelmedi fiyat"*.
+- **Botun Benchmark Takibi:** ⏳ **BEKLEMEDE / PENDING**
+  - Mekanik motor durumu: Model 16 bar / 72 saat takip süreci.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⏳ **Sabır Disiplini:** Kutuya retest gelmediğinde veya 1M onayı olmadan hedefe giden hareketlerde FOMO yapmayarak sermaye korunmuştur.
+
+---
+
+### 125. [2026-11-20 09:50 TSİ / 06:50 UTC] — LTCUSD (15M OB - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: LTCUSD_15m_OB_1795145400000_1795149000000`)
+- **Giriş Bölgesi:** 41.77 — 42.04 | **Midpoint:** 41.905 | **Grade:** A (6/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 2 dip @ 41.2400 (34 pip asagida)
+- **Kullanıcı Sonucu:** 🎯 **+1.5R NET KÂR (TP Alındı)**
+  - Operatör bildirimi: *"tp olduk 1.5r net kazanç"*.
+- **Botun Benchmark Takibi:** ❌ **STOP LOSS (-1.0 R)**
+  - Mekanik motor durumu: Candle opened beyond the active stop; adverse open is used instead of an unavailable stop-price fill.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - 🎯 **Kademeli Kâr Gücü:** 1R'de %50 kâr alıp stopu BE'ye çekmek riski anında sıfırlamış ve stressiz kâr realizasyonu sağlamıştır.
+
+---
+
+### 126. [2026-11-20 23:09 TSİ / 20:09 UTC] — USDJPY (15M FVG - SAT)
+
+- **Kaynak:** Telegram Sinyali (`signalId: USDJPY_15m_FVG_1795203000000_1795203000000`)
+- **Giriş Bölgesi:** 158.56597 — 158.69141 | **Midpoint:** 158.62869 | **Grade:** A (7/9) | **Mıknatıs:** EQL (Esit Dipler - SSL Miknatisi): 4 dip @ 157.8837 (64.2 pip asagida) [1H]
+- **Kullanıcı Sonucu:** ⏳ **BEKLEMEDE (0 R / Henüz Kutuya Gelmedi - Canlı Takipte)**
+  - Operatör bildirimi: *"bekliyoruz"*.
+- **Botun Benchmark Takibi:** 🛡️ **BE (Başabaş / +0.5 R)**
+  - Mekanik motor durumu: Trade reached +1.0R (50% partial profit taken) and stop was moved to break-even before price retraced.
+- **SMC Otopsisi & Çıkarılan Ders:**
+  - ⏳ **Sabır Disiplini:** Kutuya retest gelmediğinde veya 1M onayı olmadan hedefe giden hareketlerde FOMO yapmayarak sermaye korunmuştur.
+
+---
+
 ## 📋 STANDART 1M BENCHMARK DOĞRULAMA ANKETİ (HAFTALIK DEĞERLENDİRME ŞABLONU)
 
 Her yeni canlı sinyal hafta sonu incelenirken aşağıdaki 5 standart soru üzerinden kodlanacaktır:

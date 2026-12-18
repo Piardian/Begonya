@@ -6,6 +6,13 @@ with open('benchmark/benchmark_records.json', 'r', encoding='utf-8') as f:
     records = json.load(f)
 
 print(f'Total records: {len(records)}')
+print('DATA CLASSIFICATION: operator/project journal; broker net is unavailable unless an explicit matched broker cash record exists.')
+broker_verified_count = sum(
+    r.get('post_trade_audit', {}).get('broker_cash_reconciliation_status') == 'MATCHED_MT5_POSITION_DEAL_CASH'
+    and r.get('post_trade_audit', {}).get('broker_net_usd') is not None
+    for r in records
+)
+print(f'Broker cash-linked records: {broker_verified_count}/{len(records)}')
 
 by_symbol = defaultdict(lambda: {'count': 0, 'tp': 0, 'stop': 0, 'averted': 0, 'active': 0, 'pending': 0, 'net_pnl': 0.0, 'net_r': 0.0, 'gross_profit': 0.0, 'gross_loss': 0.0, 'saved_capital': 0.0})
 by_day_of_week = defaultdict(lambda: {'count': 0, 'tp': 0, 'stop': 0, 'averted': 0, 'net_pnl': 0.0, 'net_r': 0.0, 'gross_profit': 0.0, 'gross_loss': 0.0})
@@ -20,8 +27,8 @@ for r in records:
     audit = r.get('post_trade_audit', {})
     outcome = audit.get('actual_outcome', '')
     category = audit.get('outcome_category', '')
-    pnl = float(audit.get('realized_usd', 0.0) or 0.0)
-    r_val = float(audit.get('realized_r', 0.0) or 0.0)
+    pnl = float(audit.get('operator_reported_usd_proxy', audit.get('realized_usd', audit.get('realized_pnl_usd', 0.0))) or 0.0)
+    r_val = float(audit.get('operator_reported_r', audit.get('realized_r', 0.0)) or 0.0)
     saved = float(audit.get('saved_loss_usd', 0.0) or 0.0)
     direction = r.get('trade_direction', 'UNKNOWN')
     grade = r.get('smc_technical_layer', {}).get('grade', 'UNKNOWN')
@@ -152,17 +159,17 @@ for r in records:
     elif status == 'STOP': g['stop'] += 1
     elif status == 'AVERTED': g['averted'] += 1
 
-print('=== 1. PARİTE BAZINDA PERFORMANS LİGİ (Net Kâra Göre Sıralı) ===')
+print('=== 1. PARİTE BAZINDA OPERATÖR GÜNLÜĞÜ (Beyan USD vekiline göre; broker neti değil) ===')
 for sym, data in sorted(by_symbol.items(), key=lambda x: x[1]['net_pnl'], reverse=True):
     wr = (data['tp'] / (data['tp'] + data['stop']) * 100) if (data['tp'] + data['stop']) > 0 else 0
     pf = (data['gross_profit'] / data['gross_loss']) if data['gross_loss'] > 0 else (99.0 if data['gross_profit'] > 0 else 0.0)
-    print(f"{sym:8s} | Net: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Brüt Kâr: ${data['gross_profit']:7.2f} | Brüt Zarar: ${data['gross_loss']:7.2f} | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | Aktif: {data['active']} | WR: {wr:5.1f}% | PF: {pf:5.2f} | Kurtarılan: ${data['saved_capital']:.0f}")
+    print(f"{sym:8s} | Beyan: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Kârlı sonuç: ${data['gross_profit']:7.2f} | Zararlı sonuç: ${data['gross_loss']:7.2f} | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | Aktif: {data['active']} | WR: {wr:5.1f}% | PF: {pf:5.2f} | Kurtarılan: ${data['saved_capital']:.0f}")
 
 print('\n=== 2. VARLIK SINIFI (ASSET CLASS) BAZINDA PERFORMANS ===')
 for ac, data in sorted(by_asset_class.items(), key=lambda x: x[1]['net_pnl'], reverse=True):
     wr = (data['tp'] / (data['tp'] + data['stop']) * 100) if (data['tp'] + data['stop']) > 0 else 0
     pf = (data['gross_profit'] / data['gross_loss']) if data['gross_loss'] > 0 else 0.0
-    print(f"{ac:10s} | Net: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Brüt Kâr: ${data['gross_profit']:8.2f} | Brüt Zarar: ${data['gross_loss']:8.2f} | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
+print(f"{ac:10s} | Beyan: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Kârlı sonuçlar: ${data['gross_profit']:8.2f} | Zararlı sonuçlar: ${data['gross_loss']:8.2f} | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
 
 print('\n=== 3. HAFTANIN GÜNLERİ (DAY OF WEEK) BAZINDA PERFORMANS ===')
 dow_order = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
@@ -171,27 +178,27 @@ for dow in dow_order:
         data = by_day_of_week[dow]
         wr = (data['tp'] / (data['tp'] + data['stop']) * 100) if (data['tp'] + data['stop']) > 0 else 0
         pf = (data['gross_profit'] / data['gross_loss']) if data['gross_loss'] > 0 else (99.0 if data['gross_profit'] > 0 else 0.0)
-        print(f"{dow:10s} | Net: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
+        print(f"{dow:10s} | Beyan: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
 
 print('\n=== 4. TARİH BAZINDA DETAYLI GÜNLÜK BİLANÇO ===')
 for d_str, data in sorted(by_date.items(), key=lambda x: x[1]['net_pnl'], reverse=True):
     wr = (data['tp'] / (data['tp'] + data['stop']) * 100) if (data['tp'] + data['stop']) > 0 else 0
-    print(f"{d_str:10s} | Net: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}%")
+    print(f"{d_str:10s} | Beyan: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}%")
 
 print('\n=== 5. SEANS BAZINDA PERFORMANS ===')
 for ss, data in sorted(by_session.items(), key=lambda x: x[1]['net_pnl'], reverse=True):
     wr = (data['tp'] / (data['tp'] + data['stop']) * 100) if (data['tp'] + data['stop']) > 0 else 0
     pf = (data['gross_profit'] / data['gross_loss']) if data['gross_loss'] > 0 else 0.0
-    print(f"{ss:32s} | Net: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
+    print(f"{ss:32s} | Beyan: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
 
 print('\n=== 6. YÖN (LONG vs SHORT) BAZINDA PERFORMANS ===')
 for dr, data in sorted(by_direction.items(), key=lambda x: x[1]['net_pnl'], reverse=True):
     wr = (data['tp'] / (data['tp'] + data['stop']) * 100) if (data['tp'] + data['stop']) > 0 else 0
     pf = (data['gross_profit'] / data['gross_loss']) if data['gross_loss'] > 0 else 0.0
-    print(f"{dr:6s} | Net: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
+    print(f"{dr:6s} | Beyan: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
 
 print('\n=== 7. GRADE (A+ vs A vs B+) BAZINDA PERFORMANS ===')
 for g, data in sorted(by_grade.items(), key=lambda x: x[1]['net_pnl'], reverse=True):
     wr = (data['tp'] / (data['tp'] + data['stop']) * 100) if (data['tp'] + data['stop']) > 0 else 0
     pf = (data['gross_profit'] / data['gross_loss']) if data['gross_loss'] > 0 else 0.0
-    print(f"{g:6s} | Net: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
+    print(f"{g:6s} | Beyan: ${data['net_pnl']:+9.2f} ({data['net_r']:+5.2f}R) | Toplam: {data['count']:2d} | TP: {data['tp']} | STOP: {data['stop']} | AVERT: {data['averted']} | WR: {wr:5.1f}% | PF: {pf:5.2f}")
